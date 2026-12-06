@@ -10,8 +10,8 @@ llama-server \
   -ngl 99 \
   -ctk f16 -ctv f16 \
   -ot per_layer_token_embd=CPU \
-  --lazy-mode on --load-mode mmap \
-  --spec-type draft-mtp --spec-draft-n-max 3 \
+  --lazy-mode off --load-mode mmap \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
   --lora <heretic-lora>.gguf \
   --api-key <key> \
   -fa on --jinja \
@@ -36,7 +36,7 @@ llama-server \
 | `-c 192000` | context window | Allocated up front. Dominates VRAM after the weights. |
 | `-ctk` / `-ctv` | KV cache type | `f16` when VRAM allows; `q8_0` saves ~55 % of KV at ~2 % quality cost; `q4_0` only as a last resort. |
 | `-ot per_layer_token_embd=CPU` | keep one tensor on CPU | **Required for Qwen4-class models.** The Engram n-gram table is a single 20B-parameter tensor in the *second* shard. Left on the GPU it does not fit anywhere. |
-| `--lazy-mode on` | read rows of huge tensors on demand | Loads only the Engram rows a token lookup needs, from the mmapped file, instead of keeping the table resident. Needs `--load-mode mmap`. |
+| `--lazy-mode` | read rows of huge tensors on demand | **Speed-critical.** `on` pages Engram rows from disk per lookup; correct only when RAM cannot hold the table. On a Colab A100 (83 GB RAM, 21.8 GB table) `on` measured 45 tok/s vs **75 tok/s with `off`** — the GPU idles on page faults. Decide from `free -g`, not by copying. Needs `--load-mode mmap`. |
 | `--load-mode mmap` | memory-map the weights | Fast start, shares page cache, and is a prerequisite for lazy mode. |
 
 **Why offloading the Engram table is cheap:** it is a lookup table, not weights
@@ -49,7 +49,7 @@ disk costs microseconds and saves ~10–11 GB of VRAM, which is exactly what mak
 | Flag | Meaning | Notes |
 |---|---|---|
 | `--spec-type draft-mtp` | use the built-in Multi-Token Prediction head | The head is stored inside the main GGUF as `blk.<n>.nextn.*`. |
-| `--spec-draft-n-max 3` | draft up to 3 tokens per step | Higher needs a better acceptance rate. 2–3 measured best here. |
+| `--spec-draft-n-max 2` | draft up to 2 tokens per step | **Measured optimum.** Acceptance falls with length: 77% at 1, 56% at 2, 41% at 3, 25% at 5. Throughput: 78 / **83** / 74 / 64 tok/s. n-max 3 was 12% slower than 2. Tune from `draft_n_accepted`/`draft_n` in the response timings. |
 
 **No `-md` is needed.** `-md/--spec-draft-model` is for a *separate* draft model.
 For MTP the draft context is created against the target model itself; the log

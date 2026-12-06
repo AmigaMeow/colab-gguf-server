@@ -74,12 +74,22 @@ model    : Qwen4-35B-A3B-UD-Q4_K_XL
 | Context | 192,000 | 192,000 |
 | KV type | f16 | q8_0 |
 | VRAM used | 35.3 / 40.4 GB | 20.8 / 22.5 GB |
-| Speed (MTP on) | 50–52 tok/s | 49–70 tok/s |
+| Speed (MTP on) | **81–85 tok/s** | 49–70 tok/s |
 | Quality check | 5/5 easy, 7/7 hard | — |
 | Cost | ~9.6 units/hr | ~2 units/hr |
 
-Q4_K_XL is also documented: 30.1 GB VRAM and 70–74 tok/s, but it leaves 10 GB of
-the card idle. Q6 costs ~30% throughput and buys better multi-step reasoning.
+**Tuning order matters more than the model choice.** The same Q6 setup measured
+44.9 tok/s with `--lazy-mode on` and 83 tok/s with it off — the GPU was idling on
+page faults while the Engram table was read from disk (CPU showed 20–29% IO wait,
+GPU utilization was 0% between bursts). On this 83 GB-RAM machine the 21.8 GB table
+fits in memory, so lazy mode was pure loss. `bootstrap.sh` now decides from actual
+RAM instead of hardcoding it.
+
+`--spec-draft-n-max 2` is worth another 11% over 3 (draft acceptance falls from
+56% to 41%). Both are auto-selected.
+
+Q4_K_XL is also documented: 30.1 GB VRAM, and after the same tuning it reaches
+~107 tok/s without a LoRA. The LoRA costs ~22% once IO stalls are removed.
 
 **Model choice matters more than you'd guess:** with thinking enabled, a
 `max_tokens` of 8192 gets consumed by reasoning and truncates the visible answer
@@ -94,8 +104,9 @@ cost, because the draft head lives inside the main GGUF.
 The launch line looks strange because a 20B-parameter lookup table has to be
 pushed out of VRAM for long context to fit:
 
-- `-ot per_layer_token_embd=CPU --lazy-mode on` — the Engram n-gram table stays on
-  disk; only the rows a token needs are paged in. Saves ~10 GB VRAM.
+- `-ot per_layer_token_embd=CPU` — keeps the Engram n-gram table out of VRAM,
+  saving ~10 GB. `--lazy-mode` is chosen from actual RAM: `off` when the table
+  fits in memory (much faster), `on` only on small-RAM machines.
 - `--spec-type draft-mtp` — built-in MTP speculative decoding. No `-md` needed.
 - `--host 127.0.0.1 --port 8000` — never 8080, never `0.0.0.0`.
 

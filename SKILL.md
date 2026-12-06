@@ -136,8 +136,8 @@ llama-server -m ...00001-of-00002.gguf \
   -c 192000 -ngl 99 \
   -ctk f16 -ctv f16 \
   -ot per_layer_token_embd=CPU \
-  --lazy-mode on --load-mode mmap \
-  --spec-type draft-mtp --spec-draft-n-max 3 \
+  --lazy-mode off --load-mode mmap \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
   --api-key "$KEY" -fa on --jinja \
   --host 127.0.0.1 --port 8000
 ```
@@ -151,7 +151,14 @@ Flag-by-flag rationale is in `references/flags.md`. Three rules that matter:
   GGUF. `--spec-type draft-mtp` alone works. Passing `-md` pointing at a separate
   file needs another ~1.4 GB VRAM and often OOMs.
 - **`-ot per_layer_token_embd=CPU` is required** to keep the 20B Engram table out
-  of VRAM. With `--lazy-mode on` it pages in from disk on demand.
+  of VRAM.
+- **Pick `--lazy-mode` from actual RAM, never by copy-paste.** `on` pages the
+  table from disk per lookup; on a machine whose RAM holds it this cost **63% of
+  throughput** in testing (45 vs 75 tok/s) because the GPU idles on page faults.
+  Use `off` when `RAM > table size + 16 GB`; `bootstrap.sh` computes this.
+- **Prefer `--spec-draft-n-max 2`.** Draft acceptance falls with length (77% at 1,
+  56% at 2, 41% at 3); n-max 3 measured 12% slower than 2. Tune from the
+  `draft_n_accepted`/`draft_n` timings rather than assuming.
 
 ### 8. Expose it
 ```bash

@@ -42,9 +42,23 @@ MODEL_HOST_DIR="${MODEL_HOST_DIR:-$LOCAL/models/${MODEL_REPO#*/}}"
 
 # The MTP draft head lives inside the main GGUF (blk.N.nextn.*), so
 # --spec-type draft-mtp needs no -md. Verified on llama.cpp b13016+.
-EXTRA_ARGS="${EXTRA_ARGS:---spec-type draft-mtp --spec-draft-n-max 3}"
+# n-max 2 measured ~12% faster than 3 (acceptance drops below 50% at 3).
+EXTRA_ARGS="${EXTRA_ARGS:---spec-type draft-mtp --spec-draft-n-max 2}"
 
 log() { echo "[bootstrap] $*"; }
+
+# lazy mode helps only when RAM cannot hold the Engram table. On an 83GB Colab A100
+# with a 21.8GB table it costs >60% throughput (GPU idles on page faults).
+# Decide from actual RAM instead of hardcoding a value.
+pick_lazy_mode() {
+  local ram_gb table_gb
+  ram_gb=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
+  # Engram shard size, when present
+  table_gb=$(find "$LOCAL/models" -name "*-00002-of-00002.gguf" -printf "%s\n" 2>/dev/null \
+             | sort -rn | head -1 | awk '{printf "%d", $1/1073741824}')
+  [ -z "$table_gb" ] && table_gb=12
+  if [ "$ram_gb" -gt $((table_gb + 16)) ]; then echo "off"; else echo "on"; fi
+}
 
 # ---------------------------------------------------------------- 1. binaries
 # CUDA binaries are compiled per compute capability and are NOT portable
@@ -196,12 +210,15 @@ start_server() {
     fi
   fi
 
+  local LAZY="${LAZY_MODE:-$(pick_lazy_mode)}"
+  log "lazy-mode=$LAZY (RAM $(awk '/MemTotal/{printf "%d GB",$2/1024/1024}' /proc/meminfo))"
+
   rm -f /content/server.log
   setsid "$BIN" \
     -m "$M" -c "$CTX" -ngl "$NGL" \
     -ctk "$KV" -ctv "$KV" \
     -ot per_layer_token_embd=CPU \
-    --lazy-mode on --load-mode mmap \
+    --lazy-mode "$LAZY" --load-mode mmap \
     $EXTRA_ARGS $LORAARG \
     --api-key "$KEY" \
     -fa on --jinja \

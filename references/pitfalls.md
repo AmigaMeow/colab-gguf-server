@@ -357,3 +357,82 @@ it on disk, though `-ot per_layer_token_embd=CPU` keeps it out of VRAM.
 
 Verify with `nvidia-smi` before and after launch; the compute buffer and CUDA
 context take ~1.5–2 GB beyond the weight file sizes.
+
+---
+
+## 12. `--lazy-mode on` is the single biggest performance mistake here
+
+**This one cost 63% of throughput and looked like a slow GPU.**
+
+`--lazy-mode on` makes llama.cpp page huge tensors (the Engram n-gram table) in
+from the mmapped file per lookup instead of keeping them resident. It is the right
+call when RAM cannot hold the table. On a Colab A100 with **83 GB RAM and a
+21.76 GB table, it is pure loss.**
+
+Measured, identical model and prompt, 192K context, Q6_K_XL + LoRA:
+
+| lazy-mode | speed |
+|---|---|
+| `on` | **44.9 – 46.5 tok/s** |
+| `off` | **75.2 – 75.7 tok/s** |
+
+Evidence it was IO, not compute:
+
+- GPU utilization sampled during generation was **0% most of the time**, spiking
+  to 44–61% only occasionally
+- CPU showed **20–29% `wa` (IO wait)**
+- raw direct disk read of the Engram shard: **272 MB/s**
+
+The GPU was idle waiting for pages.
+
+**Rule:** enable lazy mode only when `RAM < tensor size`. The Engram table for
+Qwen4 is 11.5 GB (IQ3/IQ4 tiers) or 21.8 GB (Q6 tier). Check with `free -g`
+before deciding. Pre-warming the file into page cache (`cat file > /dev/null`)
+helps mmap, but `--lazy-mode off` is what actually removes the stalls.
+
+`--load-mode none` (load fully into RAM instead of mmap) measured *slower*
+(81.9–80.0 vs 83.9–79.2 tok/s) and took **174 s to start** versus 13 s. Not worth
+it when mmap plus page cache already gives the same effect.
+
+---
+
+## 13. MTP draft length: more is not better
+
+`--spec-draft-n-max` controls how many tokens the MTP head proposes per step.
+Acceptance rate falls as the draft gets longer, so the optimum is lower than
+intuition suggests. Measured with lazy mode off, Q6_K_XL + LoRA:
+
+| `--spec-draft-n-max` | speed | draft acceptance |
+|---|---|---|
+| 1 | 78.5 / 77.6 tok/s | 77% |
+| **2** | **83.7 / 81.7 tok/s** | **56%** |
+| 3 | 74.0 / 73.3 tok/s | 41% |
+| 5 | 63.9 / 66.1 tok/s | 25% |
+
+**n-max 2 is the sweet spot** for this model. The earlier default of 3 was 12%
+slower. Acceptance rate is the signal: once it drops below ~50%, extra draft
+tokens are wasted work.
+
+Use the `draft_n` / `draft_n_accepted` fields in the response `timings` to tune
+this per model rather than copying a number.
+
+---
+
+## 14. Final configuration, and what each change was worth
+
+Same A100 40GB, Qwen4-35B-A3B Q6_K_XL + Heretic v2 LoRA, 192K context:
+
+| Step | tok/s | Gain |
+|---|---|---|
+| initial (`lazy on`, n-max 3) | 45 | — |
+| `--lazy-mode off` | 75 | +67% |
+| + `--spec-draft-n-max 2` | **83** | +11% |
+| (reference) no LoRA, same flags | 107 | +29% more |
+
+So a de-censored build costs ~22% versus the base model once everything else is
+tuned — much less than the 30% seen before fixing lazy mode, because the LoRA
+penalty and the IO penalty were being conflated.
+
+**Order of tuning:** lazy mode (biggest) -> MTP draft length -> quantisation ->
+LoRA on/off -> context size. Do not touch quantisation first; it was never the
+bottleneck.
