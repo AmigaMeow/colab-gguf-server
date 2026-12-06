@@ -153,8 +153,15 @@ fi
 # ------------------------------------------------------------- 3. bootstrap
 [ -f "$BOOT" ] || die "missing $BOOT"
 say "uploading bootstrap"
-colab upload -s "$SESSION" "$BOOT" /content/bootstrap.sh >/dev/null 2>&1 \
-  || die "upload failed"
+colab upload -s "$SESSION" "$BOOT" /content/bootstrap.sh >/dev/null 2>&1 || true
+# Do not trust upload's exit code: it has returned 0 while the file never landed,
+# after which bootstrap ran a missing path and the run hung for 20 minutes.
+printf 'import os;print("PRESENT" if os.path.exists("/content/bootstrap.sh") else "MISSING")\n' > /tmp/.cg_verify.py
+uploaded=$(colab exec -s "$SESSION" --timeout 90 -f /tmp/.cg_verify.py 2>/dev/null | grep -oE "PRESENT|MISSING" | head -1)
+[ "$uploaded" = "PRESENT" ] || die "bootstrap.sh did not land on the VM (upload reported success)"
+
+# The bootstrap must fail loudly if the file is missing, not hang on a bare path.
+printf 'import os,sys\nif not os.path.exists("/content/bootstrap.sh"):\n    print("bootstrap missing"); sys.exit(3)\n' > /tmp/.cg_pre.py
 
 say "restoring model + starting server (first run downloads the model)"
 ENVV=()

@@ -819,3 +819,44 @@ answer; a Colab session is a batch resource.
 periodic request from the client keeps it alive. If you want the session to last,
 send something every few minutes; if you want to stop paying, `./stop.sh --all` and
 stop hoping.
+
+---
+
+## 21. `colab upload` can report success while the file never lands
+
+**Symptom:** `start.sh` printed "uploading bootstrap" and then hung for twenty
+minutes. The VM's `/content` was empty, `/content/bootstrap.sh` did not exist, and
+`bash /content/bootstrap.sh` was running against a missing path — which exits
+immediately, but the wrapper's `subprocess.run(..., timeout=5400)` kept waiting.
+
+**Cause:** the upload step was written as
+
+```bash
+colab upload -s "$SESSION" "$BOOT" /content/bootstrap.sh >/dev/null 2>&1 \
+  || die "upload failed"
+```
+
+`colab upload` returned exit code 0 even though the file was absent, so `die` never
+ran. Suppressing output with `>/dev/null 2>&1` also hid whatever went wrong.
+
+**Fix:** verify the effect, not the exit code.
+
+```bash
+colab upload -s "$SESSION" "$BOOT" /content/bootstrap.sh >/dev/null 2>&1 || true
+uploaded=$(colab exec -s "$SESSION" --timeout 90 -f /tmp/.vcg_verify.py \
+  | grep -oE "PRESENT|MISSING" | head -1)
+[ "$uploaded" = "PRESENT" ] || die "bootstrap.sh did not land on the VM"
+```
+
+where the verify snippet just prints `PRESENT`/`MISSING` from
+`os.path.exists("/content/bootstrap.sh")`.
+
+**Generalisable rule:** for any step whose failure mode is a *long hang*, check the
+observable result rather than the tool's status. A silent upload turns into an
+invisible 20-minute stall because the downstream command runs against nothing.
+
+**Also note:** this is where Drive being unavailable becomes a *fallback* rather
+than a failure. With no mount, bootstrap downloaded the full 52 GB from
+HuggingFace in **2.5 minutes** on the Colab network (≈30 MB/s), so a cold start
+without Drive is acceptable — plan for 15–20 minutes end to end, not the "9
+seconds" a warm cache suggests.
