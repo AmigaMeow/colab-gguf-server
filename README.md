@@ -66,6 +66,24 @@ api key  : sk-...
 model    : Qwen4-35B-A3B-UD-Q4_K_XL
 ```
 
+## The numbers
+
+A 35B model at **80–105 tok/s** with **192K context** on a rented Colab GPU,
+scoring **21/21** on a mixed reasoning check.
+
+```
+GPU      NVIDIA A100 40GB (rented, ~9.6 compute units/hour)
+Weights  Qwen4-35B-A3B UD-Q6_K_XL + Heretic v2 LoRA
+VRAM     35.3 / 40.4 GB
+Context  192,000 tokens
+Speed    80–105 tok/s   (MTP speculative decoding)
+Prefill  9.5K-token prompt in 4.9 s
+Storage  weights cached on Google Drive, restarts in minutes
+```
+
+Full measurements including rejected configurations:
+[`BENCHMARKS.md`](BENCHMARKS.md).
+
 ## Measured on real runs
 
 | | A100 40GB | L4 24GB |

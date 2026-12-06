@@ -427,6 +427,7 @@ Same A100 40GB, Qwen4-35B-A3B Q6_K_XL + Heretic v2 LoRA, 192K context:
 | initial (`lazy on`, n-max 3) | 45 | — |
 | `--lazy-mode off` | 75 | +67% |
 | + `--spec-draft-n-max 2` | **83** | +11% |
+| p50 observed across a 15-prompt run | **80–105** | — |
 | (reference) no LoRA, same flags | 107 | +29% more |
 
 So a de-censored build costs ~22% versus the base model once everything else is

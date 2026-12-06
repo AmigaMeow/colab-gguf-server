@@ -298,7 +298,8 @@ scripts/start.sh      local: session + Drive + bootstrap + relay + verify
 scripts/stop.sh       local: release the GPU (use --all)
 scripts/bootstrap.sh  VM: binaries + model + llama-server + tunnel
 scripts/relay.py      local: 127.0.0.1:8080 -> current tunnel
-references/pitfalls.md  the five failures, with evidence
+references/pitfalls.md  the seventeen failures, with evidence
+BENCHMARKS.md           measured throughput, accuracy, and rejected configs
 references/flags.md     every llama-server flag explained
 references/models.md    Qwen4 GGUF repos, sizes, archetypes
 profiles/             saved configs (env-var JSON), e.g. qwen4-a100.json
