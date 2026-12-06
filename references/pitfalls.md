@@ -265,3 +265,95 @@ is actually the desired state.
 `~/Documents` (TCC protection) — it reports `Operation not permitted`. Install the
 relay copy into `~/.local/share/colab-gguf-server/`, which is what
 `install-local.sh` does.
+
+---
+
+## 9. Truncated answers look exactly like a weak model
+
+**Symptom:** the assistant's replies feel shallow, cut off mid-sentence, or stop
+after a header. Users reasonably conclude the quantisation or the model is bad.
+
+**Actual cause:** thinking-mode models spend `max_tokens` on reasoning FIRST.
+Qwen4 defaults to `reasoning_effort="high"`, and a de-censored (LoRA) build
+reasons notably longer than the base model. Measured on one identical prompt:
+
+| Build | reasoning length | content length | finish |
+|---|---|---|---|
+| base Q4_K_XL | 2648–4732 chars | 2750–3411 chars | `stop` |
+| + Heretic LoRA | **3060–9359 chars** | 1981–3805 chars | **`length` 2/3 runs** |
+
+With `maxTokens: 8192` the reasoning consumed the whole budget and the visible
+answer was cut in half. The API even says so — `finish_reason: "length"` — but a
+UI that only renders the text makes it look like a capability problem.
+
+**Fix:** budget for reasoning explicitly.
+
+- Set client `maxTokens` to **16384 or more** for thinking mode. 8192 is not
+  enough for a long explanation on a LoRA build.
+- Or lower the effort: `reasoning_effort: "low"` cut reasoning from ~4300 to
+  ~2400 chars in testing, with the answer still complete.
+- Or disable thinking entirely for latency-sensitive use (see the Qwen card's
+  non-thinking sampling values; they differ from the thinking-mode ones).
+
+**Diagnostic:** always read `finish_reason` and the `reasoning_content` length,
+not just the answer text. `finish_reason == "length"` means truncation, and no
+amount of quantisation tuning will fix it.
+
+---
+
+## 10. LoRA adapters cost ~30% throughput on MoE models
+
+**Symptom:** after enabling a LoRA the model feels slower, with no obvious cause;
+GPU clocks and VRAM look healthy.
+
+**Measured** (A100, Q4_K_XL, identical prompt, same server flags):
+
+| | generation speed |
+|---|---|
+| base, no LoRA | 100–111 tok/s |
+| + Heretic v2 LoRA | 70–74 tok/s |
+
+The adapter matrices are evaluated on every forward pass, and llama.cpp's LoRA
+path for this MoE architecture is not free. This is a **speed** cost, not an
+accuracy cost — an objective 5-question benchmark (arithmetic, percentage,
+Python semantics, exponentiation, binary conversion) scored **5/5 for both** the
+base and the LoRA build.
+
+**Implication:** choose deliberately. A LoRA buys behaviour changes, not
+capability. If you do not need the tuning, the base model is ~40% faster with the
+same measured accuracy.
+
+---
+
+## 11. Leaving VRAM unused is a silent quality loss
+
+The A100 40GB has 40,960 MiB. The Q4_K_XL profile used 30.1 GB, leaving ~10 GB
+idle — enough to have run **Q6_K_XL (30.45 GB weights + 3.93 GB KV + buffer =
+35.9 GB)** instead.
+
+Pick the quantisation that fills your card, not the one that felt safe:
+
+| Card | Usable | Sensible default |
+|---|---|---|
+| L4 24GB | 22.5 GiB | UD-IQ3_XXS + q8_0 KV |
+| A100 40GB | 40 GiB | **UD-Q6_K_XL + f16 KV** |
+| H100 80GB | ~79 GiB | UD-Q8_K_XL |
+
+Measured on the A100, Qwen4 + Heretic LoRA, 192K context:
+
+| Quant | shard1 | VRAM used | Gen speed | Quality |
+|---|---|---|---|---|
+| UD-Q4_K_XL | 24.72 GB | 30.1 / 40.4 GB | 70–74 tok/s | 5/5 easy |
+| **UD-Q6_K_XL** | **30.45 GB** | **35.3 / 40.4 GB** | **50–52 tok/s** | **5/5 easy, 7/7 hard** |
+
+Q6 costs ~30% throughput versus Q4 and buys measurably better reasoning on
+multi-step problems (the "5 machines make 5 parts in 5 minutes" trap, anagram
+reversal, log/summation). Fill the card if quality matters; stay on Q4 if
+latency does.
+
+Note the Q6 Engram shard is **21.76 GB**, not the 11.52 GB used by the
+IQ3/IQ4 tiers — the n-gram table is stored at the same Q6 precision. Budget for
+it on disk, though `-ot per_layer_token_embd=CPU` keeps it out of VRAM.
+
+Verify with `nvidia-smi` before and after launch; the compute buffer and CUDA
+context take ~1.5–2 GB beyond the weight file sizes.

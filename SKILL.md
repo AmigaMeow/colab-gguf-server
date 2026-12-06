@@ -210,6 +210,12 @@ Give the user these three values:
 | API key | from `~/.config/colab-gguf-server/config.json` |
 | Model | e.g. `Qwen4-35B-A3B-UD-Q4_K_XL` |
 
+**Set `maxTokens` to at least 16384 for thinking-mode models.** A thinking model
+spends the budget on reasoning before writing any answer, so a small cap truncates
+the visible reply and makes a good model look weak. Measured on Qwen4 with a
+Heretic LoRA: reasoning alone reached 9359 characters, and at `maxTokens: 8192`
+two of three runs ended with `finish_reason: "length"` and a half answer.
+
 DeepSeek Harness (`~/.dsh/profiles/<profile>/cordis.patch.yml`):
 
 ```yaml
@@ -224,7 +230,7 @@ DeepSeek Harness (`~/.dsh/profiles/<profile>/cordis.patch.yml`):
         models:
           - id: Qwen4-35B-A3B-UD-Q4_K_XL
             contextWindow: 192000
-            maxTokens: 8192
+            maxTokens: 16384        # NOT 8192: thinking needs room before content
             input: [text]
 ```
 
@@ -274,6 +280,9 @@ Drop `EXTRA_ARGS=""` when the model has no MTP head (most don't). Use
 | Server binds 8080 inside the VM | `PORT` exported instead of `VM_PORT` | Keep the two ports separate |
 | `Address already in use` on 8080 locally | Permanent relay already running | Reuse it; restart only if it is not `relay.py` |
 | launchd: `Operation not permitted` | TCC blocks `~/Downloads` | Run `install-local.sh` (installs under `~/.local/share`) |
+| Answers look shallow / cut off | `max_tokens` eaten by thinking | Raise to >=16384, or `reasoning_effort: low`, or disable thinking |
+| Slower after enabling a LoRA | Adapter evaluated every forward pass | Expected: ~30% on MoE; drop the LoRA if you do not need the tuning |
+| Model feels weak though specs look fine | Large quant left VRAM idle | Fill the card: A100 40GB should run Q6_K_XL, not Q4_K_XL |
 
 ## Files
 

@@ -4,7 +4,7 @@
 # Drive (or HuggingFace), start llama-server + cloudflared, then expose it at a
 # fixed local address  http://127.0.0.1:<PORT>/v1
 #
-#   ./start.sh                      # A100 40GB, Q4_K_XL, 192K ctx
+#   ./start.sh                      # A100 40GB, Q6_K_XL, 192K ctx
 #   GPU=L4  ./start.sh              # L4 24GB, falls back to IQ3_XXS + q8_0 KV
 #   GPU=H100 ./start.sh             # if your account has quota
 #   CTX=131072 ./start.sh           # smaller context if VRAM is tight
@@ -65,8 +65,10 @@ fi
 if [ -z "${MODEL_REPO:-}" ]; then
   case "$GPU" in
     A100|H100)
-      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-Q4_K_XL/*,MTP/*"
-      MODEL_SUBDIR="UD-Q4_K_XL"; MODEL_STEM="Qwen4-35B-A3B-UD-Q4_K_XL"
+      # Q6_K_XL uses the 40GB card's headroom: ~30.5GB weights + 3.9GB KV @192K
+      # still leaves >5GB for the compute buffer. Q4_K_XL wastes ~10GB.
+      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-Q6_K_XL/*,MTP/*"
+      MODEL_SUBDIR="UD-Q6_K_XL"; MODEL_STEM="Qwen4-35B-A3B-UD-Q6_K_XL"
       KV="${KV:-f16}"; CTX="${CTX:-192000}";;
     *)
       MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ3_XXS/*,MTP/*"

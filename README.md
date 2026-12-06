@@ -70,12 +70,21 @@ model    : Qwen4-35B-A3B-UD-Q4_K_XL
 
 | | A100 40GB | L4 24GB |
 |---|---|---|
-| Model | UD-Q4_K_XL (24.7 GB) | UD-IQ3_XXS (17.2 GB) |
+| Model | **UD-Q6_K_XL (30.5 GB)** | UD-IQ3_XXS (17.2 GB) |
 | Context | 192,000 | 192,000 |
 | KV type | f16 | q8_0 |
-| VRAM used | 30.1 / 40.4 GB | 20.8 / 22.5 GB |
-| Speed (MTP on) | **49–73 tok/s** | **49–70 tok/s** |
+| VRAM used | 35.3 / 40.4 GB | 20.8 / 22.5 GB |
+| Speed (MTP on) | 50–52 tok/s | 49–70 tok/s |
+| Quality check | 5/5 easy, 7/7 hard | — |
 | Cost | ~9.6 units/hr | ~2 units/hr |
+
+Q4_K_XL is also documented: 30.1 GB VRAM and 70–74 tok/s, but it leaves 10 GB of
+the card idle. Q6 costs ~30% throughput and buys better multi-step reasoning.
+
+**Model choice matters more than you'd guess:** with thinking enabled, a
+`max_tokens` of 8192 gets consumed by reasoning and truncates the visible answer
+(`finish_reason: "length"`). Use **16384+**. This alone makes a good model look
+weak.
 
 MTP speculative decoding roughly doubles throughput (49 → 70 tok/s) at no VRAM
 cost, because the draft head lives inside the main GGUF.
