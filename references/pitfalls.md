@@ -467,21 +467,45 @@ removed from the profile (here: a retired tunnel named `open`), its adapter is n
 longer registered and the switch aborts. The model is fine; compaction is what
 failed.
 
-**Fix.** Pin the summarizer to a model that always exists:
+**Fix that does NOT work here.** Adding a top-level `compaction-basic` entry with
+`summarizationProvider`/`summarizationModel` looks right and is silently ignored:
 
-```yaml
-- id: compaction-basic
-  name: '@deepseek-ai/dsh-compaction-basic'
-  config:
-    summarizationProvider: tokavia
-    summarizationModel: deepseek-v4.1-flash
-    maxTokens: 8192
-    auto: true
+- `dsh-base` declares `compaction-basic` with no config,
+- `dsh-web-app` **disables** it (`- id: compaction-basic` / `disabled: true`),
+- the agent **preset** re-mounts its own copy inside an isolated `compaction`
+  group — and that copy is the one that runs.
+
+A profile patch cannot reach inside a preset group, and the preset files live in
+`app.asar`. `cordis_inspect` confirms it: the row stays `status: "inactive"`.
+
+**Fix that works.** Restore the missing provider name. The error is
+`NO_ADAPTER`, raised by `ctx.llm.registration(provider)` when the *provider* is
+unknown — not when a model id mismatches:
+
+```js
+registration(provider) {
+  const registration = this.adapters.get(provider);
+  if (!registration) throw new LlmError(`no adapter registered for provider "${provider}"`, "NO_ADAPTER");
 ```
 
-Side benefits: summarization runs on a small hosted model instead of the local
-35B, so compaction is faster and does not consume the local model's context
-window. The local GPU is then only used for real requests.
+So re-declare `open` in the profile's provider map, pointing at any endpoint that
+actually serves something. Declare the retired model id as well, so replaying old
+messages that name it does not fail validation with `UNKNOWN_MODEL`
+(`modelOf` throws that for any id absent from the configured list):
+
+```yaml
+open:
+  apiKeyEnv: TOKAVIA_API_KEY
+  api: openai-completions
+  baseURL: https://api.tokavia.com/v1
+  models:
+    - id: deepseek-v4.1-flash              # real, working
+    - id: qwen3.8-flash-next-uncensored-q4 # retired id, kept for old history
+```
+
+Verify the endpoint really serves what you declare — mapping a dead id onto a
+live provider still fails upstream (`model_not_found`), which is a *different*
+error from `NO_ADAPTER` and easy to confuse.
 
 Verify the host is reachable before relying on it — a dead summarizer turns every
 model switch into a hard failure:
