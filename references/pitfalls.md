@@ -860,3 +860,44 @@ than a failure. With no mount, bootstrap downloaded the full 52 GB from
 HuggingFace in **2.5 minutes** on the Colab network (≈30 MB/s), so a cold start
 without Drive is acceptable — plan for 15–20 minutes end to end, not the "9
 seconds" a warm cache suggests.
+
+---
+
+## 22. `nohup` is not supervision — the relay dies with its shell
+
+**Symptom:** the client reports `Connection error` with nothing in between. The
+tunnel is fine, the GPU is fine, `config.json` is correct — but nothing listens on
+the local port. Starting the relay by hand fixes it, until the next time.
+
+**Cause:** `start.sh` launched the relay as
+
+```bash
+nohup python3 relay.py > relay.log 2>&1 &
+```
+
+`nohup` only ignores SIGHUP. When the invoking shell/session goes away the process
+is still reaped, and nothing restarts it. Because `config.json` keeps pointing at
+`127.0.0.1:8080`, the failure presents as a client-side connection error rather
+than "a required local process is missing".
+
+**Fix: make it supervised.** `start.sh` now prefers `install-local.sh`, which
+registers the relay with launchd (macOS) or `systemd --user` (Linux), and falls
+back to `nohup` only if registration fails — printing a warning that it is
+unreliable in that case.
+
+Verified by killing the relay process outright:
+
+```
+before: PID 96004
+kill -9 96004
+after:  PID 96414   <- launchd restarted it, port still served
+```
+
+**Rule:** anything the client depends on at a *stable address* must be
+supervised, not merely backgrounded. A tunnel and a server can be transient — the
+local endpoint cannot, or every transient failure upstream looks like a broken
+client configuration.
+
+**Corollary:** `healthcheck.py` checks the relay before the tunnel for exactly
+this reason. A closed local port is the cheapest thing to rule out and the least
+likely to be guessed from the client's error message.

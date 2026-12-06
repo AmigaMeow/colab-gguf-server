@@ -244,16 +244,26 @@ if [ -n "$relay_owner" ]; then
     die "port $PORT is held by a non-relay process (pid $relay_owner). Set PORT=8081 or free it."
   fi
 else
-  say "starting relay on $PORT"
-  nohup python3 "$HERE/relay.py" > "$CONFIG_DIR/relay.log" 2>&1 &
-  RELAY_PID=$!
-  for _ in $(seq 1 10); do
-    curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/v1/models" \
-      -H "Authorization: Bearer $KEY" 2>/dev/null && break
-    sleep 1
-  done
-  kill -0 "$RELAY_PID" 2>/dev/null || die "relay failed to start (see $CONFIG_DIR/relay.log)"
-  say "relay pid $RELAY_PID -> $URL"
+  # Prefer a supervised relay. `nohup ... &` dies with the invoking shell, which
+  # left the port unbound while the client kept using a config that pointed at it
+  # (surfaced as "Connection error" with no obvious cause). launchd/systemd keep
+  # it alive across logins; fall back to nohup only if registration fails.
+  say "installing relay as a supervised service (launchd/systemd)"
+  if "$HERE/install-local.sh" >/dev/null 2>&1 \
+     && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    say "relay supervised on $PORT (survives shell exit and reboot)"
+  else
+    say "service registration unavailable; falling back to nohup"
+    nohup python3 "$HERE/relay.py" > "$CONFIG_DIR/relay.log" 2>&1 &
+    RELAY_PID=$!
+    for _ in $(seq 1 10); do
+      curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/v1/models" \
+        -H "Authorization: Bearer $KEY" 2>/dev/null && break
+      sleep 1
+    done
+    kill -0 "$RELAY_PID" 2>/dev/null || die "relay failed to start (see $CONFIG_DIR/relay.log)"
+    say "relay pid $RELAY_PID -> $URL (not supervised; it dies with this shell)"
+  fi
 fi
 
 # ------------------------------------------------------------ 5. verify e2e
