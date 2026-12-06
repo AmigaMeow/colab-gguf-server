@@ -45,10 +45,12 @@ SESSION="${SESSION:-colab-gguf-$GPU}"
 #   VM_PORT  = llama-server port *inside* the VM (8000; never 8080, Colab owns it)
 PORT="${PORT:-8080}"
 VM_PORT="${VM_PORT:-8000}"
-# PARALLEL = concurrent request slots. -c is the TOTAL context, split evenly.
-#   1 -> full 192K window for one request (default; best for long documents)
-#   2 -> two slots of 96K each, ~1.4x total throughput
-#   4 -> four slots of 48K each, ~2.2x total throughput
+# PARALLEL = concurrent request slots. -c is the TOTAL context, split evenly, so
+# raising this SHRINKS the window each request can use. Keep 1 unless you have
+# measured that you need concurrency: a long agent prompt overflows a 96K slot.
+#   1 -> full 192K window for one request (default)
+#   2 -> two slots of 96K each  (long prompts will 400 with exceed_context_size)
+#   4 -> four slots of 48K each
 PARALLEL="${PARALLEL:-1}"
 BOOT="${BOOT:-$HERE/bootstrap.sh}"
 

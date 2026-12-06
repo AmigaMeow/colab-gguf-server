@@ -941,6 +941,22 @@ Verified from the server log: `n_slots = 2`, `n_ctx_slot = 98304`.
 **You cannot have both.** 192K of f16 KV already costs ~3.9 GB; doubling the
 cache to keep 192K *per slot* does not fit in the remaining VRAM.
 
+**What going too far looks like.** With `--parallel 2` a real agent prompt failed
+outright:
+
+```
+400 request (78849 tokens) exceeds the available context size (49152 tokens)
+    n_prompt_tokens=78849, n_ctx=49152
+```
+
+`n_ctx=49152` is `196608 / 4` — the context had been further split by a
+`parallel=4` experiment. The agent's own prompt (a long tool-laden conversation)
+needed 78,849 tokens, more than a quarter-slot allows. An agent client is
+therefore a poor fit for concurrency: its prompts are large by construction.
+
+**Default stays 1.** `PARALLEL` is opt-in precisely because the failure mode is a
+hard 400 on the first long prompt, not a gradual slowdown.
+
 **Choosing:**
 
 | Need | Setting |

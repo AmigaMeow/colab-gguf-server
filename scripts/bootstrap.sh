@@ -34,8 +34,9 @@ CTX="${CTX:-192000}"
 KV="${KV:-f16}"
 NGL="${NGL:-99}"
 # PARALLEL splits the context budget: -c is the TOTAL, divided across slots.
-#   parallel=1 -> one request gets the full window (best for long documents)
-#   parallel=2 -> two concurrent requests, each half the window
+# Raising it SHRINKS each request's window, and a long agent prompt then fails
+# with "request (N tokens) exceeds the available context size (N/slots tokens)".
+#   parallel=1 -> one request gets the full window (default)
 # Single-request speed is unaffected; concurrent requests each run slower but the
 # total throughput improves (measured ~1.4x for 2, ~2.2x for 4).
 PARALLEL="${PARALLEL:-1}"
