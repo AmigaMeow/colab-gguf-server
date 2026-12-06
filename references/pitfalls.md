@@ -562,3 +562,80 @@ at 12/16, because 8 leaves too little slack and pages thrash during init.
 things first (lazy mode, MTP draft length, context size), then measure whether
 accuracy is actually quantisation-limited before spending VRAM and throughput on
 a bigger file. Here it was not.
+
+---
+
+## 17. A complex tool schema breaks every request — including compaction
+
+**Symptom** — 500 from llama-server, and the model switch aborts:
+
+```
+context compaction failed: 500: {"code":500,
+"message":"JSON schema error at #/properties/adds/items/properties/mask/anyOf/0/
+anyOf/0/properties/nodes/items/oneOf/7/properties/parameters/properties/points/
+items/properties/in/items: false schema is not supported","type":"server_error"}
+```
+
+Nothing about provider routes or model ids — this is llama.cpp refusing a **tool
+definition**.
+
+**Cause.** llama.cpp compiles the request's tool schemas into a grammar. It does
+not support the `false` schema (the JSON Schema convention for "this array must be
+empty"), and it rejects `anyOf`-nested constructs it cannot lower. Here the
+offending node came from ChatCut's `edit_item` mask parameter.
+
+DSH's own supported subset is narrower still:
+
+```
+type / oneOf / properties / required / additionalProperties / items / enum / const
++ annotations (description, title, ...)
+```
+
+`anyOf` is not in `CONSTRAINT_KEYWORDS` at all. **But DSH validates only output
+schemas** (`assertSupportedJsonSchema` is called for tool *output*), so an
+oversized incoming MCP *parameter* schema passes straight through to the model
+server.
+
+**Why it appears late.** Simple prompts carry no tools and work fine. Compaction
+sends the full tool list, so it trips first — which makes it look like a
+compaction bug.
+
+**Fixes, in order of preference:**
+
+1. **Disable the offending MCP server.** One broken tool schema poisons every
+   request that carries the tool list. In the profile patch:
+
+   ```yaml
+   - id: chatcut-desktop-mcp
+     name: "@deepseek-ai/dsh-mcp-client"
+     disabled: true
+     config: { ... }
+   ```
+
+2. **Use a hosted model for sessions that need those tools**, and keep the local
+   GGUF for plain chat. A hosted API does not build a grammar, so it tolerates the
+   schema.
+
+3. **Fix the tool schema** upstream — replace `items: false` with
+   `maxItems: 0`, and replace `anyOf` with `oneOf` plus a discriminant.
+
+**Reproduction** for confirming the cause without the real tool:
+
+```bash
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"x","messages":[{"role":"user","content":"hi"}],"max_tokens":20,
+       "tools":[{"type":"function","function":{"name":"bad","description":"t",
+       "parameters":{"type":"object","properties":{"p":{"anyOf":[{"type":"object",
+       "properties":{"pts":{"type":"array","items":{"type":"object","properties":
+       {"in":{"type":"array","items":false}}}}}}]}}}}}]}'
+```
+
+Returns the same `false schema is not supported` 500.
+
+**Diagnostic tip:** when llama-server 500s, grep its log for the schema path —
+it names the exact property, which identifies the responsible tool:
+
+```bash
+colab exec -s SESSION <<< "import subprocess;print(subprocess.open('/content/server.log').read())" | grep -i schema
+```
