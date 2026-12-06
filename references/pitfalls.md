@@ -1,0 +1,267 @@
+# Pitfalls — the five failures that justify every odd-looking step
+
+All of these were hit and diagnosed on a real run: Colab L4 then A100,
+llama.cpp b13016+, Qwen4-35B-A3B UD-Q4_K_XL, December 2026.
+Each entry states the symptom, the wrong assumption, and the actual cause.
+
+---
+
+## 1. Port 8080 is already taken on the Colab VM
+
+**Symptom**
+
+```
+E srv start: couldn't bind HTTP server socket, hostname: 0.0.0.0, port: 8080
+E srv server_run_i: exiting due to HTTP server error
+```
+
+**Wrong assumption:** 8080 is a free port, and the Colab session URL
+(`https://8080-<vm>.colab.dev`) is merely *derived* from it.
+
+**Actual cause:** the inverse. A node process inside the VM already listens on
+8080 — it is Colab's own runtime agent, and the session URL is its proxy. Binding
+8080 can never work.
+
+```console
+$ ss -ltn | grep 8080
+LISTEN 0 511 *:8080 *:* users:(("node",pid=7,fd=22))
+```
+
+**Fix:** bind `127.0.0.1:8000` on the VM; expose 8080 only on the *local* machine
+via the relay. That is also why the relay exists beyond hiding the tunnel URL: the
+client-facing port and the VM-side port are different ports.
+
+---
+
+## 2. `colab ssh` returns 403 and cannot be fixed
+
+**Symptom**
+
+```
+[colab] Forbidden (HTTP 403): the server refused this request; the runtime-proxy
+token may lack permission for this action. (A runtime without SSH enabled returns
+404, not 403.)
+```
+
+The message is precise: 404 would mean "no SSH", 403 means "token says no".
+
+**Diagnosis:** the session token is a JWT. Decoding its payload shows what it is
+allowed to do:
+
+```json
+{"aud": "<vm-id>", "exp": 1796491240, "port": 8080}
+```
+
+There is a `port` claim and no SSH scope. The token authorizes proxying to one
+port, nothing else.
+
+**Fix:** don't use SSH. Use `colab exec` for commands and a tunnel
+(cloudflared) for HTTP exposure. `colab ssh --proxy-mode` is a WebSocket stdio
+bridge for OpenSSH, not a way to add a scope you lack.
+
+---
+
+## 3. Background processes are killed when `colab exec` returns
+
+**Symptom:** a build or server started with `nohup ... &` is gone on the next
+call; the log file was never created.
+
+**Wrong assumption:** `nohup` detaches enough.
+
+**Actual cause:** `colab exec` runs the cell inside the Jupyter kernel. When the
+cell finishes, the kernel tears down the process group. `nohup` only ignores
+SIGHUP; it does not change process-group ownership.
+
+**Fix:** start a new session and detach the whole group, with all three stdio
+streams redirected away from the kernel:
+
+```bash
+setsid bash -c '...' < /dev/null > /content/build.log 2>&1 &
+disown
+```
+
+The `< /dev/null` and explicit file redirect are load-bearing — see the next item.
+
+**Verify it worked** by writing a heartbeat to a file and checking it from a
+*separate* `colab exec` call. A process that survives one call but not two means
+the detaching is still wrong.
+
+---
+
+## 4. `colab exec` hangs forever on a background child holding stdout
+
+**Symptom:** one `colab exec` never returns. Every later `colab exec` against the
+same session also blocks, for minutes, until manually killed. The kernel looks
+dead but `colab status` still reports `IDLE`.
+
+**Actual cause:** if a backgrounded child inherits the cell's stdout pipe, the
+Jupyter protocol keeps waiting for EOF on that pipe. The cell cannot complete
+because a descendant still holds the write end open.
+
+**Fix:** never let a background child inherit the cell's stdio —
+`< /dev/null > own.log 2>&1`. If already stuck, kill the *local* exec process and
+retry; the remote side usually recovers. `colab restart-kernel` is the sledgehammer
+that also works but loses variables (which is fine here, since everything lives on
+disk).
+
+**Corollary:** do not run two `colab exec` calls concurrently against one session.
+The kernel services one request at a time; the second queues behind the first and
+both appear to hang.
+
+---
+
+## 5. CUDA binaries are not portable across GPU generations
+
+**Symptom:** the binary starts, begins loading the model, then dies:
+
+```
+E current device: 0, in function ggml_cuda_kernel_can_use_pdl at ggml-cuda.cu:977
+E cudaFuncGetAttributes(&attr, kernel)
+# ... segfault backtrace ...
+```
+
+A binary built the previous day on an L4 crashed immediately on an A100.
+
+**Wrong assumption:** "llama.cpp is a binary, the VM has CUDA, so it will run."
+
+**Actual cause:** CUDA device code is compiled per compute capability.
+`llama.cpp`'s CMake defaults may target the build-time GPU only.
+
+| GPU | Compute capability |
+|---|---|
+| A100 | 8.0 → `sm_80` |
+| L4 | 8.9 → `sm_89` |
+| H100 | 9.0 → `sm_90` |
+| T4 | 7.5 → `sm_75` |
+
+The failing function is a Programmatic Dependent Launch kernel probe, which asks
+the driver for attributes of a kernel that does not exist in this binary's SASS
+for that architecture.
+
+**Fix:** set the architecture explicitly at configure time.
+
+```bash
+cmake -B build -DGGML_CUDA=ON -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CUDA_ARCHITECTURES="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d ' .')"
+```
+
+`bootstrap.sh` names cached binaries `llama-server.sm<cc>` on Drive and records the
+arch in `/content/bin/.arch`, so mixed local caches cannot silently reuse the wrong
+one. Rebuilding costs ~10–15 min, once per architecture.
+
+---
+
+## Bonus: `colab exec` output is not clean stdout
+
+The CLI prints an update banner on stderr *and* a version notice that can land in
+captured output:
+
+```
+[colab] A new version of Colab CLI is available: 0.8.1 (current: 0.8.0)
+```
+
+Parsing a value out of `colab exec` output by naive `tr -d '[:space:]'` produced a
+key like `[colab]Anewversion...sk-FNnh...` — a corrupted API key that surfaced later
+as a 401.
+
+Two defenses, both applied in `start.sh`:
+
+1. Silence the banner: set `"enable_update_check": false` in
+   `~/.config/colab-cli/settings.json`.
+2. Parse with a delimiter and validate the shape:
+   `grep -oE 'API_KEY=sk-[A-Za-z0-9_-]+'` rather than taking the whole output.
+
+---
+
+## Bonus: `--high-mem` does nothing for L4
+
+Documented in the CLI itself: *"Ignored for accelerators that only offer a single
+shape (L4, v5e1, v6e1)."* An L4 runtime is 52 GB RAM regardless. Don't plan a
+workload around a high-memory L4.
+
+## Bonus: VRAM math for hybrid MoE architectures
+
+Naive KV math assumes every layer is a normal attention layer and badly
+overestimates. Qwen4-35B-A3B is a hybrid: 40 layers, but only **10** are sparse
+attention (the other 30 are Gated DeltaNet linear attention with a constant-size
+recurrent state, not a growing KV cache).
+
+```
+KV bytes/token = n_attention_layers * 2 (K,V) * n_kv_heads * head_dim * bytes
+               = 10 * 2 * 2 * 256 * 2 = 20.0 KB/token at FP16
+```
+
+At 192K that is 3.93 GB FP16 (2.09 GB at q8_0), versus ~15.7 GB if you wrongly
+multiply by all 40 layers. Read the architecture config before concluding a
+context size is impossible: for this model, 192K fits on a 24 GB card as long as
+the Engram table is offloaded.
+
+---
+
+## 6. trycloudflare quick tunnels are rate-limited and ephemeral
+
+**Symptom**
+
+```
+INF Requesting new quick Tunnel on trycloudflare.com...
+quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed
+```
+
+Repeated start/stop cycles in a short window exhaust the quick-tunnel quota.
+Cloudflare only provisions an account-less tunnel after confirming this is
+experimental use, and the tunnel has no uptime guarantee.
+
+**Fix:** do not treat tunnel creation as a single-shot step.
+
+1. **Reuse a live tunnel** — if an existing `*.trycloudflare.com` host answers
+   `/health` with 200, keep it instead of requesting another.
+2. **Retry with exponential backoff** — 15 s, 30 s, 60 s, 120 s, 240 s across five
+   attempts. Rate limits clear on the order of minutes.
+3. **Never fail the whole run for it** — the model server is fine; only exposure
+   failed. Report `SERVER_READY_TUNNEL_FAILED` and give the user the choice of
+   waiting, or creating a named tunnel (needs a free Cloudflare account):
+   `cloudflared tunnel login && cloudflared tunnel create <name>`.
+
+**Also note:** deleting a process does not revoke a tunnel instantly, so rapid
+restarts pile up tunnels rather than replacing them.
+
+---
+
+## 7. Two different ports, and confusing them breaks the server
+
+Local relay port and in-VM server port serve opposite ends of the same path:
+
+```
+client -> 127.0.0.1:8080 (local) -> tunnel -> 127.0.0.1:<VM_PORT> (in the VM)
+```
+
+A single `PORT` variable exported to the VM makes llama-server bind the *client*
+port inside the VM, which is 8080 — already owned by Colab's agent. The observed
+failure:
+
+```
+E srv start: couldn't bind HTTP server socket, hostname: 127.0.0.1, port: 8080
+```
+
+Keep them as two variables (`PORT` local, `VM_PORT` in-VM; default 8000) and add a
+hard guard in `bootstrap.sh` that refuses `PORT=8080`.
+
+---
+
+## 8. A permanent relay and a one-shot relay can collide
+
+With a launchd/systemd relay already serving `127.0.0.1:8080`, `start.sh` blindly
+starting another one gets `Address already in use` — which looks like a failure but
+is actually the desired state.
+
+`start.sh` now inspects the port owner first:
+
+- a live `relay.py` process → reuse it; it re-reads `config.json` per request, so it
+  immediately serves the new tunnel;
+- some other process → fail clearly and suggest `PORT=8081`.
+
+**macOS extra:** launchd cannot read scripts under `~/Downloads`, `~/Desktop`, or
+`~/Documents` (TCC protection) — it reports `Operation not permitted`. Install the
+relay copy into `~/.local/share/colab-gguf-server/`, which is what
+`install-local.sh` does.

@@ -1,0 +1,10 @@
+{
+  "model_repo": "bartowski/Qwen2.5-14B-Instruct-GGUF",
+  "model_include": "*Q4_K_M.gguf",
+  "model_subdir": "",
+  "model_stem": "Qwen2.5-14B-Instruct-Q4_K_M",
+  "ctx": "32768",
+  "kv": "f16",
+  "extra_args": "",
+  "gpu": "L4"
+}

@@ -1,0 +1,12 @@
+{
+  "model_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+  "model_include": "UD-IQ3_XXS/*,MTP/*",
+  "model_subdir": "UD-IQ3_XXS",
+  "model_stem": "Qwen4-35B-A3B-UD-IQ3_XXS",
+  "lora_repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+  "lora_include": "lora/*",
+  "lora_file": "Qwen4-35B-A3B-Uncensored-Heretic-v2-LoRA.gguf",
+  "ctx": "192000",
+  "kv": "q8_0",
+  "gpu": "L4"
+}

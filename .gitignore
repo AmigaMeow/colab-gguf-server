@@ -1,0 +1,14 @@
+# never commit credentials or local runtime state
+config.json
+*.api_key
+.api_key
+state.json
+profiles/local-*.json
+relay.log
+relay.err.log
+*.log
+
+# python
+__pycache__/
+*.pyc
+.venv/

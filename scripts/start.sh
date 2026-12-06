@@ -1,0 +1,252 @@
+#!/bin/bash
+# ============================================================================
+# One command: create/reuse a Colab GPU session, restore the model from your
+# Drive (or HuggingFace), start llama-server + cloudflared, then expose it at a
+# fixed local address  http://127.0.0.1:<PORT>/v1
+#
+#   ./start.sh                      # A100 40GB, Q4_K_XL, 192K ctx
+#   GPU=L4  ./start.sh              # L4 24GB, falls back to IQ3_XXS + q8_0 KV
+#   GPU=H100 ./start.sh             # if your account has quota
+#   CTX=131072 ./start.sh           # smaller context if VRAM is tight
+#   PROFILE=my-model ./start.sh     # a saved profile from profiles/*.json
+#
+# Requires: python3, curl, and the Google Colab CLI (`colab`), signed in.
+# ============================================================================
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+CONFIG_DIR="${HOME}/.config/colab-gguf-server"
+CONFIG="${COLAB_GGUF_CONFIG:-$CONFIG_DIR/config.json}"
+
+say() { printf "\033[1;36m[start]\033[0m %s\n" "$*"; }
+die() { printf "\033[1;31m[start] ERROR:\033[0m %s\n" "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------- preflight
+command -v colab >/dev/null 2>&1 || cat >&2 <<'EOF'
+[start] ERROR: Google Colab CLI not found.
+
+  Install it (pick one):
+    uv tool install google-colab-cli
+    pip install google-colab-cli
+
+  Then sign in (opens a browser once):
+    colab new -s smoke --gpu L4 && colab stop -s smoke
+
+  Docs: https://github.com/googlecolab/colab-cli
+EOF
+command -v colab >/dev/null 2>&1 || exit 1
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
+command -v curl >/dev/null 2>&1 || die "curl is required"
+
+GPU="${GPU:-A100}"
+SESSION="${SESSION:-colab-gguf-$GPU}"
+# Two different ports, deliberately:
+#   PORT     = local relay port the *client* talks to (stable, user-facing)
+#   VM_PORT  = llama-server port *inside* the VM (8000; never 8080, Colab owns it)
+PORT="${PORT:-8080}"
+VM_PORT="${VM_PORT:-8000}"
+BOOT="${BOOT:-$HERE/bootstrap.sh}"
+
+# ------------------------------------------------- tier defaults per GPU
+if [ -n "${PROFILE:-}" ]; then
+  PF="$HERE/profiles/${PROFILE}.json"
+  [ -f "$PF" ] || die "no such profile: $PF"
+  say "using profile $PROFILE"
+  eval "$(python3 - "$PF" <<'PY'
+import json,sys,shlex
+d=json.load(open(sys.argv[1]))
+for k,v in d.items():
+    if isinstance(v,(str,int)) and v!="":
+        print(f"export {k.upper()}={shlex.quote(str(v))}")
+PY
+)"
+fi
+
+if [ -z "${MODEL_REPO:-}" ]; then
+  case "$GPU" in
+    A100|H100)
+      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-Q4_K_XL/*,MTP/*"
+      MODEL_SUBDIR="UD-Q4_K_XL"; MODEL_STEM="Qwen4-35B-A3B-UD-Q4_K_XL"
+      KV="${KV:-f16}"; CTX="${CTX:-192000}";;
+    *)
+      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ3_XXS/*,MTP/*"
+      MODEL_SUBDIR="UD-IQ3_XXS"; MODEL_STEM="Qwen4-35B-A3B-UD-IQ3_XXS"
+      KV="${KV:-q8_0}"; CTX="${CTX:-192000}";;
+  esac
+fi
+export MODEL_REPO MODEL_INCLUDE MODEL_SUBDIR MODEL_STEM
+export KV="${KV:-f16}" CTX="${CTX:-192000}"
+export LORA_REPO="${LORA_REPO:-}" LORA_INCLUDE="${LORA_INCLUDE:-}" LORA_FILE="${LORA_FILE:-}"
+export ALIAS="${ALIAS:-$MODEL_STEM}"   # exact model id the client must send
+export EXTRA_ARGS="${EXTRA_ARGS:---spec-type draft-mtp --spec-draft-n-max 3}"
+export DRIVE_DIR="${DRIVE_DIR:-/content/drive/MyDrive/colab-gguf-server}"          # relay
+
+say "GPU=$GPU  model=$MODEL_SUBDIR  kv=$KV  ctx=$CTX"
+
+# ------------------------------------------------------------- 1. session
+existing=$(colab sessions 2>/dev/null | grep -c "$SESSION" || true)
+if [ "${existing:-0}" -gt 0 ]; then
+  say "session '$SESSION' already exists, reusing"
+else
+  ok=0
+  for attempt in 1 2 3 4 5; do
+    say "creating '$SESSION' with GPU=$GPU (attempt $attempt)"
+    out=$(colab new -s "$SESSION" --gpu "$GPU" 2>&1)
+    if printf '%s' "$out" | grep -q "Session READY"; then ok=1; break; fi
+    if printf '%s' "$out" | grep -q "rejected accelerator"; then
+      die "your account has no quota for $GPU. Try: GPU=L4 ./start.sh"
+    fi
+    say "capacity unavailable (Colab 503), retry in $((attempt*20))s"
+    sleep $((attempt*20))
+  done
+  [ "$ok" = "1" ] || die "could not get a $GPU session after 5 tries. Colab is busy; retry later or GPU=L4."
+fi
+
+say "waiting for runtime"
+printf 'print("ping")\n' > /tmp/.cg_ping.py
+colab exec -s "$SESSION" -f /tmp/.cg_ping.py >/dev/null 2>&1 || true
+sleep 3
+
+# --------------------------------------------------------------- 2. Drive
+# Persisting the model on Drive makes restarts take minutes instead of a
+# full re-download. Mount is best-effort: bootstrap falls back to HuggingFace.
+if [ "${USE_DRIVE:-1}" = "1" ]; then
+  say "mounting Google Drive (first time needs one browser approval)"
+  timeout 240 colab drivemount -s "$SESSION" >/dev/null 2>&1 \
+    && say "Drive mounted" \
+    || say "Drive unavailable this run — bootstrap will fetch from HuggingFace"
+fi
+
+# ------------------------------------------------------------- 3. bootstrap
+[ -f "$BOOT" ] || die "missing $BOOT"
+say "uploading bootstrap"
+colab upload -s "$SESSION" "$BOOT" /content/bootstrap.sh >/dev/null 2>&1 \
+  || die "upload failed"
+
+say "restoring model + starting server (first run downloads the model)"
+ENVV=()
+for v in MODEL_REPO MODEL_INCLUDE MODEL_SUBDIR MODEL_STEM LORA_REPO LORA_INCLUDE \
+         LORA_FILE ALIAS CTX KV EXTRA_ARGS DRIVE_DIR VM_PORT; do
+  ENVV+=(--env "$v=${!v}")
+done
+
+cat > /tmp/.cg_run.py <<'PY'
+import subprocess
+r = subprocess.run(["bash", "/content/bootstrap.sh"], capture_output=True, text=True, timeout=5400)
+print(r.stdout[-12000:])
+print(r.stderr[-4000:])
+PY
+OUT=$(timeout 5600 colab exec -s "$SESSION" --timeout 5400 -f /tmp/.cg_run.py "${ENVV[@]}" 2>&1)
+
+URL=$(printf '%s' "$OUT" | grep -oE "https://[a-z0-9-]+\.trycloudflare\.com" | head -1)
+if [ -z "$URL" ]; then
+  printf '%s\n' "$OUT" | tail -30
+  if printf '%s' "$OUT" | grep -q "SERVER_READY_TUNNEL_FAILED"; then
+    cat >&2 <<EOF
+[start] The model server IS running on the VM, but Cloudflare would not issue a
+[start] quick tunnel (rate limit / no uptime guarantee).
+
+[start] Your options:
+[start]   1. Wait ~5 minutes, then re-run ./start.sh (it reuses a live tunnel if present)
+[start]   2. Use a named tunnel (stable, requires a free Cloudflare account):
+[start]        colab exec -s $SESSION -- bash -lc 'cloudflared tunnel login'
+[start]        cloudflared tunnel create colab-gguf
+[start]        cloudflared tunnel run --url http://127.0.0.1:$VM_PORT colab-gguf
+[start]   3. Skip the tunnel entirely and point a client at the VM URL Colab exposes
+EOF
+    exit 2
+  fi
+  die "bootstrap did not return a tunnel URL"
+fi
+say "tunnel: $URL"
+
+KEY=$(printf '%s' "$OUT" | grep -oE 'API_KEY=sk-[A-Za-z0-9_-]+' | head -1 | cut -d= -f2)
+if [ -z "$KEY" ]; then
+  # fall back to reading the file straight from the VM
+  cat > /tmp/.cg_key.py <<'PY'
+try:
+    print("K:" + open('/content/.api_key').read().strip())
+except Exception:
+    print("K:")
+PY
+  raw=$(colab exec -s "$SESSION" --timeout 90 -f /tmp/.cg_key.py 2>/dev/null)
+  KEY=$(printf '%s\n' "$raw" | grep -oE '^K:sk-[A-Za-z0-9_-]+' | head -1 | cut -d: -f2)
+fi
+[ -n "$KEY" ] || die "could not obtain the API key from the VM"
+
+# ------------------------------------------------------- 4. config + relay
+mkdir -p "$CONFIG_DIR"
+python3 - "$CONFIG" "$URL" "$KEY" "$PORT" "$ALIAS" <<'PY'
+import json, sys, datetime
+path, url, key, port, stem = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+json.dump({
+    "base_url": url,
+    "api_key": key,
+    "port": int(port),
+    "model": stem,
+    "updated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+}, open(path, "w"), indent=2)
+PY
+say "wrote $CONFIG"
+
+# Make the relay serve the new tunnel. Two supported setups:
+#   (a) a permanent relay (install-local.sh: launchd/systemd) already holds the
+#       port — it re-reads config.json per request, so nothing to restart;
+#   (b) none is running — start one with nohup as a fallback.
+# Tell them apart by which process owns the port, not by trying to bind blindly.
+relay_owner=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
+if [ -n "$relay_owner" ]; then
+  say "port $PORT already served by pid $relay_owner (permanent relay) — reusing"
+  # if it belongs to an OLD copy of relay.py, restart it so it picks up config now
+  if ps -p "$relay_owner" -o command= 2>/dev/null | grep -q "relay.py"; then
+    say "relay re-reads config.json per request; upstream is now $URL"
+  else
+    die "port $PORT is held by a non-relay process (pid $relay_owner). Set PORT=8081 or free it."
+  fi
+else
+  say "starting relay on $PORT"
+  nohup python3 "$HERE/relay.py" > "$CONFIG_DIR/relay.log" 2>&1 &
+  RELAY_PID=$!
+  for _ in $(seq 1 10); do
+    curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${PORT}/v1/models" \
+      -H "Authorization: Bearer $KEY" 2>/dev/null && break
+    sleep 1
+  done
+  kill -0 "$RELAY_PID" 2>/dev/null || die "relay failed to start (see $CONFIG_DIR/relay.log)"
+  say "relay pid $RELAY_PID -> $URL"
+fi
+
+# ------------------------------------------------------------ 5. verify e2e
+say "verifying http://127.0.0.1:${PORT}/v1"
+RESP=$(curl -s --max-time 300 "http://127.0.0.1:${PORT}/v1/chat/completions" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d "{\"model\":\"$MODEL_STEM\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: ok\"}],\"max_tokens\":64}" 2>&1)
+
+if printf '%s' "$RESP" | grep -q '"choices"'; then
+  printf '%s' "$RESP" | python3 -c "
+import sys,json
+d=json.load(sys.stdin)
+m=d['choices'][0]['message']
+txt=(m.get('content') or m.get('reasoning_content') or '').strip().replace(chr(10),' ')
+print('  reply:', txt[:80])
+t=d.get('timings') or {}
+if t.get('predicted_per_second'):
+    print('  speed:', round(t['predicted_per_second'],1),'tok/s')
+" 2>/dev/null
+  cat <<EOF
+
+  READY
+
+  OpenAI-compatible endpoint:
+    base URL : http://127.0.0.1:${PORT}/v1
+    api key  : ${KEY}
+    model    : ${MODEL_STEM}
+
+  Any OpenAI-compatible client can use these three values.
+  Stop and release the GPU with:  ./stop.sh
+EOF
+else
+  say "endpoint did not answer as expected:"
+  printf '%s\n' "$RESP" | head -10
+  exit 1
+fi
