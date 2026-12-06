@@ -185,7 +185,9 @@ ensure_api_key() {
   if [ -z "$KEY" ]; then
     KEY="sk-$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
     printf '%s' "$KEY" > "$LOCAL/.api_key"; chmod 600 "$LOCAL/.api_key"
-    log "generated new API key"
+    # Log to stderr: this function's stdout is captured as the key value, so any
+    # log line written to stdout corrupts it (observed as --api-key "[bootstrap]...").
+    log "generated new API key" >&2
   fi
   mkdir -p "$DRIVE_DIR" 2>/dev/null
   printf '%s' "$KEY" > "$DRIVE_DIR/.api_key" 2>/dev/null && chmod 600 "$DRIVE_DIR/.api_key" 2>/dev/null
