@@ -901,3 +901,60 @@ client configuration.
 **Corollary:** `healthcheck.py` checks the relay before the tunnel for exactly
 this reason. A closed local port is the cheapest thing to rule out and the least
 likely to be guessed from the client's error message.
+
+---
+
+## 23. Concurrency is real, but it trades context, not speed
+
+Earlier (§18) `--parallel 2` looked catastrophic — a single request dropped to
+9 tok/s. That measurement was taken **cold**, before the weights were warm; a
+warm re-test shows normal single-request speed. The lesson is to re-measure before
+condemning a flag, and to warm the server first.
+
+Warm numbers, Q6_K_XL, same 300-character prompt, thinking off:
+
+| Config | Single request | 2 concurrent | 4 concurrent |
+|---|---|---|---|
+| `--parallel 1` | 3.9 s (73 tok/s) | second waits ~3.9 s | serial |
+| `--parallel 2` | **3.9 s (75 tok/s)** | **5.5 s total** (5.1 s each) | — |
+| `--parallel 4` | 4.2 s (74 tok/s) | — | **7.3 s total** (6.8 s each) |
+
+So:
+
+- **Single-request latency is unaffected** by raising `--parallel`.
+- Concurrency helps throughput but **sub-linearly**: 2 requests finish in 5.5 s
+  where serial would take 7.8 s (~1.4x); 4 finish in 7.3 s where serial would
+  take ~16 s (~2.2x). Efficiency lands around 55–70% because the GPU is shared.
+- **Each concurrent request runs slower** (75 → 53–59 tok/s at 2, ~40 at 4).
+
+**The real cost is context, and it is not obvious.** `-c` is the *total* budget,
+divided evenly across slots:
+
+| `--parallel` | `-c 196608` gives |
+|---|---|
+| 1 | 196,608 tokens for one request |
+| 2 | **98,304 per slot** |
+| 4 | **49,152 per slot** |
+
+Verified from the server log: `n_slots = 2`, `n_ctx_slot = 98304`.
+
+**You cannot have both.** 192K of f16 KV already costs ~3.9 GB; doubling the
+cache to keep 192K *per slot* does not fit in the remaining VRAM.
+
+**Choosing:**
+
+| Need | Setting |
+|---|---|
+| One user, long documents | `PARALLEL=1` (default), full 192K |
+| 2–3 users, or a client that fans out | `PARALLEL=2`, 96K each, ~1.4x throughput |
+| Many short Q&A, no long context | `PARALLEL=4`, 48K each, ~2.2x throughput |
+
+`PARALLEL` is now a knob in `start.sh`/`bootstrap.sh`:
+
+```bash
+PARALLEL=2 ./start.sh        # two slots of 96K
+CTX=196608 PARALLEL=2 ./start.sh   # explicit total; slots get 98304
+```
+
+`start.sh` prints the per-slot size in its summary so the trade-off is visible
+before you rely on it.

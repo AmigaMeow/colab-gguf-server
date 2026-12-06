@@ -45,6 +45,11 @@ SESSION="${SESSION:-colab-gguf-$GPU}"
 #   VM_PORT  = llama-server port *inside* the VM (8000; never 8080, Colab owns it)
 PORT="${PORT:-8080}"
 VM_PORT="${VM_PORT:-8000}"
+# PARALLEL = concurrent request slots. -c is the TOTAL context, split evenly.
+#   1 -> full 192K window for one request (default; best for long documents)
+#   2 -> two slots of 96K each, ~1.4x total throughput
+#   4 -> four slots of 48K each, ~2.2x total throughput
+PARALLEL="${PARALLEL:-1}"
 BOOT="${BOOT:-$HERE/bootstrap.sh}"
 
 # ------------------------------------------------- tier defaults per GPU
@@ -166,7 +171,7 @@ printf 'import os,sys\nif not os.path.exists("/content/bootstrap.sh"):\n    prin
 say "restoring model + starting server (first run downloads the model)"
 ENVV=()
 for v in MODEL_REPO MODEL_INCLUDE MODEL_SUBDIR MODEL_STEM LORA_REPO LORA_INCLUDE \
-         LORA_FILE ALIAS CTX KV EXTRA_ARGS DRIVE_DIR VM_PORT; do
+         LORA_FILE ALIAS CTX KV EXTRA_ARGS DRIVE_DIR VM_PORT PARALLEL; do
   ENVV+=(--env "$v=${!v}")
 done
 
@@ -294,6 +299,7 @@ if t.get('predicted_per_second'):
     base URL : http://127.0.0.1:${PORT}/v1
     api key  : ${KEY}
     model    : ${ALIAS}
+    parallel : ${PARALLEL} slot(s) of $((CTX / PARALLEL)) tokens each
 
   Any OpenAI-compatible client can use these three values.
   Stop and release the GPU with:  ./stop.sh

@@ -52,6 +52,8 @@ git clone <this-repo> && cd colab-gguf-server/scripts
 GPU=L4 ./start.sh          # L4 24GB: auto-falls back to IQ3_XXS + q8_0 KV
 PROFILE=qwen4-a100 ./start.sh
 ./stop.sh --all            # release the GPU
+
+PARALLEL=2 ./start.sh      # 2 concurrent slots of 96K instead of 1 x 192K
 ```
 
 First run: approves Drive in the browser once, builds llama.cpp for your GPU

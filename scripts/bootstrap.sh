@@ -33,6 +33,12 @@ fi
 CTX="${CTX:-192000}"
 KV="${KV:-f16}"
 NGL="${NGL:-99}"
+# PARALLEL splits the context budget: -c is the TOTAL, divided across slots.
+#   parallel=1 -> one request gets the full window (best for long documents)
+#   parallel=2 -> two concurrent requests, each half the window
+# Single-request speed is unaffected; concurrent requests each run slower but the
+# total throughput improves (measured ~1.4x for 2, ~2.2x for 4).
+PARALLEL="${PARALLEL:-1}"
 
 MODEL_REPO="${MODEL_REPO:-unsloth/Qwen4-35B-A3B-GGUF}"
 MODEL_INCLUDE="${MODEL_INCLUDE:-UD-Q4_K_XL/*,MTP/*}"
@@ -225,7 +231,7 @@ start_server() {
     --api-key "$KEY" \
     -fa on --jinja \
     --host 127.0.0.1 --port "$PORT" \
-    --alias "${ALIAS:-$MODEL_STEM}" --parallel 1 \
+    --alias "${ALIAS:-$MODEL_STEM}" --parallel "$PARALLEL" \
     --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 \
     < /dev/null > /content/server.log 2>&1 &
   disown
