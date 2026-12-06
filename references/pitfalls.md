@@ -478,9 +478,10 @@ failed.
 A profile patch cannot reach inside a preset group, and the preset files live in
 `app.asar`. `cordis_inspect` confirms it: the row stays `status: "inactive"`.
 
-**Fix that works.** Restore the missing provider name. The error is
-`NO_ADAPTER`, raised by `ctx.llm.registration(provider)` when the *provider* is
-unknown — not when a model id mismatches:
+**This is a two-stage fix; missing the second stage just changes the error.**
+
+Stage 1 — the provider name must exist. `NO_ADAPTER` comes from
+`ctx.llm.registration(provider)`:
 
 ```js
 registration(provider) {
@@ -488,24 +489,38 @@ registration(provider) {
   if (!registration) throw new LlmError(`no adapter registered for provider "${provider}"`, "NO_ADAPTER");
 ```
 
-So re-declare `open` in the profile's provider map, pointing at any endpoint that
-actually serves something. Declare the retired model id as well, so replaying old
-messages that name it does not fail validation with `UNKNOWN_MODEL`
-(`modelOf` throws that for any id absent from the configured list):
+Stage 2 — the *model id* recorded in history must also be served upstream.
+Re-declaring the provider against a hosted gateway that no longer offers the
+retired id replaces the first error with the second:
+
+```
+503 model_not_found: 分组 cn 下模型 qwen3.8-flash-next-uncensored-q4 无可用渠道
+```
+
+So a hosted endpoint cannot host a compatibility route for a model that was
+withdrawn. Point it at something that does not validate the model field.
+
+**Fix that works: route the legacy provider at llama-server.** It ignores `model`
+entirely and serves whatever is loaded, so any historical id resolves:
 
 ```yaml
 open:
-  apiKeyEnv: TOKAVIA_API_KEY
+  apiKeyEnv: QWEN4_L4_API_KEY
   api: openai-completions
-  baseURL: https://api.tokavia.com/v1
+  baseURL: http://127.0.0.1:8080/v1   # local llama-server
   models:
-    - id: deepseek-v4.1-flash              # real, working
-    - id: qwen3.8-flash-next-uncensored-q4 # retired id, kept for old history
+    - id: qwen3.8-flash-next-uncensored-q4   # retired upstream, fine here
+      contextWindow: 131072
+      maxTokens: 8192
+    - id: qwen4-35b-heretic
 ```
 
-Verify the endpoint really serves what you declare — mapping a dead id onto a
-live provider still fails upstream (`model_not_found`), which is a *different*
-error from `NO_ADAPTER` and easy to confuse.
+Verified: posting `model: qwen3.8-flash-next-uncensored-q4` to the local endpoint
+returns a normal completion whose `model` field reads back `qwen4-35b-heretic`.
+
+Trade-off: this route only works while the local server is up. If it is down,
+compaction of those old sessions fails again — acceptable, because the alternative
+is editing the preset inside `app.asar`.
 
 Verify the host is reachable before relying on it — a dead summarizer turns every
 model switch into a hard failure:
