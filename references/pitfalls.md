@@ -494,3 +494,32 @@ curl -s -o /dev/null -w '%{http_code}\n' https://api.tokavia.com/v1/models \
 **Where the row lives.** `compaction-basic` is declared by the `@deepseek-ai/dsh-base`
 bundle with no config; adding an entry with the same `id` in the profile's
 `cordis.patch.yml` overrides it. Restart the app for the patch to take effect.
+
+---
+
+## 16. Q8 buys no accuracy over Q6 — measure before paying for it
+
+Tempting assumption: higher quantisation = higher accuracy, so buy the biggest one
+that fits. On a 40 GB card Q8_K_XL (40.53 GB shard1) does not fit whole, but it
+*can* be run by pushing some MoE expert layers to system RAM with `--n-cpu-moe`.
+
+Measured, same 21-question benchmark that Q6 scored 21/21 on:
+
+| Config | Score (thinking on) | Speed |
+|---|---|---|
+| Q6_K_XL, all on GPU | **21/21** | **80–105 tok/s** |
+| Q8_K_XL, `--n-cpu-moe 8` | **21/21** | 53.8–54.9 tok/s |
+| Q8_K_XL, `--n-cpu-moe 12` | not run | 44.3–44.9 tok/s |
+| Q8_K_XL, `--n-cpu-moe 16` | not run | 39.0–41.3 tok/s |
+
+**No accuracy gain, half the speed.** Q6 is already at the saturation point for
+this model on this benchmark: the remaining errors are reasoning slips (a
+ball-doubling puzzle answered 2 instead of 1), not quantisation noise.
+
+Also note the startup cost: `--n-cpu-moe 8` took **186 s** to load versus 13–14 s
+at 12/16, because 8 leaves too little slack and pages thrash during init.
+
+**Rule:** quantisation is the *last* thing to raise, not the first. Fix cheap
+things first (lazy mode, MTP draft length, context size), then measure whether
+accuracy is actually quantisation-limited before spending VRAM and throughput on
+a bigger file. Here it was not.

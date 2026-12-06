@@ -91,6 +91,11 @@ RAM instead of hardcoding it.
 Q4_K_XL is also documented: 30.1 GB VRAM, and after the same tuning it reaches
 ~107 tok/s without a LoRA. The LoRA costs ~22% once IO stalls are removed.
 
+**Q8_K_XL was tested and rejected.** It does not fit a 40 GB card whole, and
+running it with `--n-cpu-moe 8` scored the *same* 21/21 while dropping to
+54 tok/s. Q6 is the saturation point here — quantisation was never the accuracy
+limit. See `references/pitfalls.md` §16.
+
 **Model choice matters more than you'd guess:** with thinking enabled, a
 `max_tokens` of 8192 gets consumed by reasoning and truncates the visible answer
 (`finish_reason: "length"`). Use **16384+**. This alone makes a good model look
