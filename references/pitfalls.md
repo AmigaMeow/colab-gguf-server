@@ -436,3 +436,61 @@ penalty and the IO penalty were being conflated.
 **Order of tuning:** lazy mode (biggest) -> MTP draft length -> quantisation ->
 LoRA on/off -> context size. Do not touch quantisation first; it was never the
 bottleneck.
+
+---
+
+## 15. Switching models fails with `no adapter registered for provider "<old>"`
+
+**Symptom** — the model switch itself is rejected:
+
+```
+Cannot switch to qwen4-l4/qwen4-35b-heretic: context compaction failed:
+no adapter registered for provider "open". The previous request model is
+preserved; retry or select a model with a larger context window.
+```
+
+Note the two names disagree: the switch targets `qwen4-l4`, but the error names
+`open`. That is the clue.
+
+**Cause.** On a model switch, the compaction engine first shrinks the history so it
+fits the new window. The summarizer picks its model in this order
+(`dsh-compaction-basic`):
+
+```js
+const target = configured ?? latest ?? agentTarget;
+```
+
+`configured` is only set when the plugin's own `summarizationProvider` /
+`summarizationModel` are configured. Otherwise it falls back to `latest` — the
+provider recorded in the session's *previous* request header. If that provider was
+removed from the profile (here: a retired tunnel named `open`), its adapter is no
+longer registered and the switch aborts. The model is fine; compaction is what
+failed.
+
+**Fix.** Pin the summarizer to a model that always exists:
+
+```yaml
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  config:
+    summarizationProvider: tokavia
+    summarizationModel: deepseek-v4.1-flash
+    maxTokens: 8192
+    auto: true
+```
+
+Side benefits: summarization runs on a small hosted model instead of the local
+35B, so compaction is faster and does not consume the local model's context
+window. The local GPU is then only used for real requests.
+
+Verify the host is reachable before relying on it — a dead summarizer turns every
+model switch into a hard failure:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://api.tokavia.com/v1/models \
+  -H "Authorization: Bearer $TOKAVIA_API_KEY"
+```
+
+**Where the row lives.** `compaction-basic` is declared by the `@deepseek-ai/dsh-base`
+bundle with no config; adding an entry with the same `id` in the profile's
+`cordis.patch.yml` overrides it. Restart the app for the patch to take effect.
