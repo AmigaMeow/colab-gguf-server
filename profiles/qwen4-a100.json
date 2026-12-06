@@ -1,13 +1,13 @@
 {
   "model_repo": "unsloth/Qwen4-35B-A3B-GGUF",
-  "model_include": "UD-Q6_K_XL/*,MTP/*",
-  "model_subdir": "UD-Q6_K_XL",
-  "model_stem": "Qwen4-35B-A3B-UD-Q6_K_XL",
+  "model_include": "UD-IQ4_XS/*,MTP/*",
+  "model_subdir": "UD-IQ4_XS",
+  "model_stem": "Qwen4-35B-A3B-UD-IQ4_XS",
   "lora_repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
   "lora_include": "lora/*",
   "lora_file": "Qwen4-35B-A3B-Uncensored-Heretic-v2-LoRA.gguf",
   "ctx": "192000",
   "kv": "f16",
   "gpu": "A100",
-  "note": "Q6_K_XL fits the 40GB card with ~5GB headroom; Q4_K_XL leaves ~10GB unused"
+  "note": "IQ4_XS measured faster (83-86 tok/s) and leaner (26/40GB) than Q6_K_XL; accuracy identical"
 }

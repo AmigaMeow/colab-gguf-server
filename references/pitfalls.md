@@ -640,3 +640,71 @@ it names the exact property, which identifies the responsible tool:
 ```bash
 colab exec -s SESSION <<< "import subprocess;print(subprocess.open('/content/server.log').read())" | grep -i schema
 ```
+
+---
+
+## 18. Bigger quantisation is slower here, and `--parallel 2` is a trap
+
+After the tuning in §12–§13 the remaining question was where to spend the
+40 GB of VRAM. Three options were measured on the same A100, same prompt,
+same flags otherwise.
+
+### Q6_K_XL vs IQ4_XS
+
+| Weights | VRAM used | Speed |
+|---|---|---|
+| UD-Q6_K_XL (30.45 GB) | 35.3 / 40.4 GB | 78.9–81.7 tok/s |
+| **UD-IQ4_XS (20.52 GB)** | **26.0 / 40.4 GB** | **83.1–86.5 tok/s** |
+
+IQ4_XS is **faster** and frees 9.3 GB. Accuracy was indistinguishable on two
+separate 15-question sets — both scored 15/15 on each, including the classic traps
+(bat-and-ball, lily pad, snail in a well, 5 machines). A 30-question sample is not
+enough to resolve a sub-1-point quantisation difference, but it is enough to say
+the perceived quality gap does not justify the VRAM.
+
+**Q6 wastes memory here**: its Engram table is 21.76 GB versus 11.52 GB for the
+IQ4 tier, so `-ot per_layer_token_embd=CPU` has to move twice as much data.
+
+### Full-GPU placement does not help
+
+With IQ4_XS the whole model *fits* in VRAM (20.52 + 11.52 + KV + buffer ≈ 37 GB),
+so the `-ot ... =CPU` offload can be dropped. Measured:
+
+| Placement | Startup | Speed |
+|---|---|---|
+| PLE to CPU | 99 s (cold) | 83.1–86.5 tok/s |
+| PLE on GPU | 9 s (warm) | 81.4–84.8 tok/s |
+
+No gain. The Engram lookup is not the bottleneck once `--lazy-mode` is off; moving
+it into VRAM only competes for the same bandwidth.
+
+### Very long context is not free either
+
+Attempting 512K context with `-ctk q8_0` (≈10.5 GB of cache) exceeded the load
+timeout — the KV cache allocation makes startup minutes long, not seconds. 192K
+loads in 9 s. Do not size context from arithmetic alone; measure the load.
+
+### `--parallel 2` destroys single-user throughput
+
+| Config | Single request | Notes |
+|---|---|---|
+| `--parallel 1`, 192K | **5.3 s, 83 tok/s** | |
+| `--parallel 2`, 96K per slot | **44.3 s, 9 tok/s** | 8× worse |
+
+Splitting the context into slots makes each request thrash a smaller KV region.
+Only use `--parallel > 1` for many short concurrent requests, and expect to cut
+`-c` accordingly.
+
+### Settled configuration
+
+```
+-m UD-IQ4_XS-00001-of-00002.gguf
+-c 192000 -ngl 99 -ctk f16 -ctv f16
+-ot per_layer_token_embd=CPU
+--lazy-mode off --load-mode mmap
+--spec-type draft-mtp --spec-draft-n-max 2
+--parallel 1
+```
+
+26 GB of 40 GB used, 82–86 tok/s, 9 s warm start. The 14 GB left over is headroom
+for long-context KV growth, not waste.

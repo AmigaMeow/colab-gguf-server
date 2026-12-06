@@ -65,10 +65,12 @@ fi
 if [ -z "${MODEL_REPO:-}" ]; then
   case "$GPU" in
     A100|H100)
-      # Q6_K_XL uses the 40GB card's headroom: ~30.5GB weights + 3.9GB KV @192K
-      # still leaves >5GB for the compute buffer. Q4_K_XL wastes ~10GB.
-      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-Q6_K_XL/*,MTP/*"
-      MODEL_SUBDIR="UD-Q6_K_XL"; MODEL_STEM="Qwen4-35B-A3B-UD-Q6_K_XL"
+      # IQ4_XS measured FASTER than Q6_K_XL on this card (83-86 vs 79-82 tok/s)
+      # while using 26GB instead of 35GB: the IQ4 Engram table is 11.5GB versus
+      # 21.8GB, so the CPU offload moves half as much. Accuracy was identical on
+      # two 15-question sets. Bigger is not better here — see pitfalls §18.
+      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ4_XS/*,MTP/*"
+      MODEL_SUBDIR="UD-IQ4_XS"; MODEL_STEM="Qwen4-35B-A3B-UD-IQ4_XS"
       KV="${KV:-f16}"; CTX="${CTX:-192000}";;
     *)
       MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ3_XXS/*,MTP/*"
