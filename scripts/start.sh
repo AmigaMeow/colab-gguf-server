@@ -76,8 +76,19 @@ if [ -z "${MODEL_REPO:-}" ]; then
 fi
 export MODEL_REPO MODEL_INCLUDE MODEL_SUBDIR MODEL_STEM
 export KV="${KV:-f16}" CTX="${CTX:-192000}"
+# Default to the de-censored ("Heretic") LoRA for the Qwen4 profiles, because the
+# whole point of this setup is running that tuned model. Set LORA_REPO="" to serve
+# the stock model instead.
+if [ -z "${LORA_REPO+x}" ]; then
+  case "$MODEL_STEM" in
+    Qwen4-*) LORA_REPO="OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-GGUF"
+             LORA_INCLUDE="lora/*"
+             LORA_FILE="Qwen4-35B-A3B-Uncensored-Heretic-v2-LoRA.gguf" ;;
+    *)       LORA_REPO="" ;;
+  esac
+fi
 export LORA_REPO="${LORA_REPO:-}" LORA_INCLUDE="${LORA_INCLUDE:-}" LORA_FILE="${LORA_FILE:-}"
-export ALIAS="${ALIAS:-$MODEL_STEM}"   # exact model id the client must send
+export ALIAS="${ALIAS:-qwen4-35b-heretic}"   # exact model id clients must send
 export EXTRA_ARGS="${EXTRA_ARGS:---spec-type draft-mtp --spec-draft-n-max 3}"
 export DRIVE_DIR="${DRIVE_DIR:-/content/drive/MyDrive/colab-gguf-server}"          # relay
 
@@ -220,7 +231,7 @@ fi
 say "verifying http://127.0.0.1:${PORT}/v1"
 RESP=$(curl -s --max-time 300 "http://127.0.0.1:${PORT}/v1/chat/completions" \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d "{\"model\":\"$MODEL_STEM\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: ok\"}],\"max_tokens\":64}" 2>&1)
+  -d "{\"model\":\"$ALIAS\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: ok\"}],\"max_tokens\":64}" 2>&1)
 
 if printf '%s' "$RESP" | grep -q '"choices"'; then
   printf '%s' "$RESP" | python3 -c "
@@ -240,7 +251,7 @@ if t.get('predicted_per_second'):
   OpenAI-compatible endpoint:
     base URL : http://127.0.0.1:${PORT}/v1
     api key  : ${KEY}
-    model    : ${MODEL_STEM}
+    model    : ${ALIAS}
 
   Any OpenAI-compatible client can use these three values.
   Stop and release the GPU with:  ./stop.sh

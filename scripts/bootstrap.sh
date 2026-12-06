@@ -105,7 +105,20 @@ main_gguf() { echo "$MODEL_HOST_DIR/$MODEL_SUBDIR/${MODEL_STEM}-00001-of-00002.g
 restore_models() {
   mkdir -p "$MODEL_HOST_DIR"
   local want; want=$(main_gguf)
-  if [ -f "$want" ]; then log "model already present"; return 0; fi
+  # Even when the model is cached, a requested LoRA may still be missing
+  # (it is fetched separately and has changed versions before).
+  if [ -f "$want" ]; then
+    log "model already present"
+    if [ -n "${LORA_REPO:-}" ] && [ -n "${LORA_FILE:-}" ] && ! find_lora >/dev/null; then
+      log "LoRA missing, downloading from $LORA_REPO"
+      pip install -q "huggingface_hub[cli]" 2>/dev/null
+      local linc=(); IFS=',' read -ra lglobs <<< "${LORA_INCLUDE:-*}"
+      for g in "${lglobs[@]}"; do linc+=(--include "$g"); done
+      hf download "$LORA_REPO" "${linc[@]}" --local-dir "$LOCAL/models/$(basename "$LORA_REPO")" || \
+        log "WARNING: LoRA download failed; serving the base model"
+    fi
+    return 0
+  fi
 
   if [ -f "$DRIVE_DIR/models/$(basename "$MODEL_HOST_DIR")/$MODEL_SUBDIR/${MODEL_STEM}-00001-of-00002.gguf" ]; then
     log "restoring models from Drive"
@@ -173,7 +186,15 @@ start_server() {
   local KEY; KEY=$(ensure_api_key)
   local M; M=$(main_gguf)
   local LORAARG=""
-  local lf; if lf=$(find_lora); then LORAARG="--lora $lf"; log "LoRA: $lf"; fi
+  if [ -n "${LORA_FILE:-}" ]; then
+    local lf
+    if lf=$(find_lora); then
+      LORAARG="--lora $lf"; log "LoRA: $lf"
+    else
+      log "!!! WARNING: LORA_FILE=$LORA_FILE requested but not found."
+      log "!!! Serving the BASE model (not de-censored). Check models dir."
+    fi
+  fi
 
   rm -f /content/server.log
   setsid "$BIN" \
