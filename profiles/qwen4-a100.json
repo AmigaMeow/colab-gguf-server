@@ -1,13 +1,13 @@
 {
   "model_repo": "unsloth/Qwen4-35B-A3B-GGUF",
-  "model_include": "UD-IQ4_XS/*,MTP/*",
-  "model_subdir": "UD-IQ4_XS",
-  "model_stem": "Qwen4-35B-A3B-UD-IQ4_XS",
+  "model_include": "UD-Q6_K_XL/*,MTP/*",
+  "model_subdir": "UD-Q6_K_XL",
+  "model_stem": "Qwen4-35B-A3B-UD-Q6_K_XL",
   "lora_repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
   "lora_include": "lora/*",
   "lora_file": "Qwen4-35B-A3B-Uncensored-Heretic-v2-LoRA.gguf",
   "ctx": "192000",
   "kv": "f16",
   "gpu": "A100",
-  "note": "IQ4_XS measured faster (83-86 tok/s) and leaner (26/40GB) than Q6_K_XL; accuracy identical"
+  "note": "Quality-first: Q6_K_XL (35.3/40GB, 79-82 tok/s). Use QUANT=IQ4_XS for the lean tier (26GB, 83-86 tok/s) - 30-question tests could not separate them, but 4-bit drifts at long context."
 }

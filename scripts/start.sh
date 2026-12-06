@@ -65,12 +65,19 @@ fi
 if [ -z "${MODEL_REPO:-}" ]; then
   case "$GPU" in
     A100|H100)
-      # IQ4_XS measured FASTER than Q6_K_XL on this card (83-86 vs 79-82 tok/s)
-      # while using 26GB instead of 35GB: the IQ4 Engram table is 11.5GB versus
-      # 21.8GB, so the CPU offload moves half as much. Accuracy was identical on
-      # two 15-question sets. Bigger is not better here — see pitfalls §18.
-      MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ4_XS/*,MTP/*"
-      MODEL_SUBDIR="UD-IQ4_XS"; MODEL_STEM="Qwen4-35B-A3B-UD-IQ4_XS"
+      # Quality-first default: Q6_K_XL. It costs ~4 tok/s and 9 GB of VRAM versus
+      # IQ4_XS, and a 30-question set could not tell them apart — but 4-bit
+      # quantisation is known to drift at long context, and this profile targets
+      # 192K. Choose the leaner tier explicitly with QUANT=IQ4_XS when throughput
+      # matters more than the tail risk. See pitfalls §18.
+      case "${QUANT:-Q6_K_XL}" in
+        IQ4_XS)
+          MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ4_XS/*,MTP/*"
+          MODEL_SUBDIR="UD-IQ4_XS"; MODEL_STEM="Qwen4-35B-A3B-UD-IQ4_XS" ;;
+        *)
+          MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-Q6_K_XL/*,MTP/*"
+          MODEL_SUBDIR="UD-Q6_K_XL"; MODEL_STEM="Qwen4-35B-A3B-UD-Q6_K_XL" ;;
+      esac
       KV="${KV:-f16}"; CTX="${CTX:-192000}";;
     *)
       MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ3_XXS/*,MTP/*"

@@ -695,7 +695,21 @@ Splitting the context into slots makes each request thrash a smaller KV region.
 Only use `--parallel > 1` for many short concurrent requests, and expect to cut
 `-c` accordingly.
 
-### Settled configuration
+### Which one to pick
+
+The measurements above say IQ4_XS wins on throughput and VRAM, and that a
+30-question set cannot separate the two on accuracy. **That is not the same as
+saying they are equal.** 4-bit quantisation is known to drift more at long
+context, and these profiles target 192K, where errors accumulate over the window.
+
+- **Quality-first (default here): Q6_K_XL.** Costs ~4 tok/s and 9 GB of VRAM.
+- **Throughput-first: `QUANT=IQ4_XS ./start.sh`.** 26 GB, 83–86 tok/s, fine for
+  short and medium prompts.
+
+Be honest about the resolution limit when reporting this: 30 questions can rule
+out a large gap, not a sub-point one.
+
+### Reference configuration (IQ4_XS, throughput tier)
 
 ```
 -m UD-IQ4_XS-00001-of-00002.gguf

@@ -9,11 +9,11 @@ Hardware: Google Colab, one session at a time. Model: Qwen4-35B-A3B (35B MoE,
 |---|---|
 | GPU | NVIDIA A100-SXM4-40GB (sm_80), 40960 MiB |
 | Host RAM | 83 GB |
-| Weights | UD-IQ4_XS, 20.52 GB backbone + 11.52 GB Engram table |
+| Weights | UD-Q6_K_XL, 30.45 GB backbone + 21.76 GB Engram table |
 | Behaviour edit | Heretic v2 LoRA (0.21 GB) applied at runtime |
 | Context | 192,000 tokens, f16 KV cache |
-| VRAM in use | **26.0 / 40.4 GB** (14 GB headroom) |
-| Generation speed | **82–86 tok/s** (MTP speculative decoding on) |
+| VRAM in use | **35.3 / 40.4 GB** |
+| Generation speed | **79–82 tok/s** (MTP speculative decoding on) |
 | Prefill | 9,474-token agent payload in **4.9 s** |
 | Rent | ~9.6 Colab compute units / hour |
 
@@ -47,8 +47,8 @@ bursts while the CPU reported 20–29% IO wait. `--lazy-mode on` was paging a
 
 | Config | Result |
 |---|---|
-| **UD-IQ4_XS** | **Selected.** 26.0 GB VRAM, 83–86 tok/s. Same 15/15 and 15/15 accuracy as Q6. |
-| UD-Q6_K_XL | 35.3 GB VRAM, 79–82 tok/s. Slower *and* hungrier than IQ4_XS. |
+| **UD-Q6_K_XL** | **Selected (quality-first).** 35.3 GB VRAM, 79–82 tok/s. |
+| UD-IQ4_XS | 26.0 GB VRAM, 83–86 tok/s. Measured faster and leaner; 30-question sets could not separate it from Q6 on accuracy, but 4-bit drifts more at long context. Available via `QUANT=IQ4_XS`. |
 | IQ4_XS with Engram on GPU | 81–85 tok/s — no gain over offloading it. |
 | `--parallel 2` (96K per slot) | Single request drops to 9 tok/s. 8× worse. |
 | 512K context (q8_0 KV) | Load timeout; KV allocation makes startup take minutes. |

@@ -68,21 +68,22 @@ model    : Qwen4-35B-A3B-UD-Q4_K_XL
 
 ## The numbers
 
-A 35B model at **82–86 tok/s** with **192K context** on a rented Colab GPU,
+A 35B model at **80 tok/s** with **192K context** on a rented Colab GPU,
 scoring **21/21** on a mixed reasoning check.
 
 ```
 GPU      NVIDIA A100 40GB (rented, ~9.6 compute units/hour)
-Weights  Qwen4-35B-A3B UD-IQ4_XS + Heretic v2 LoRA
-VRAM     26.0 / 40.4 GB   (14 GB headroom)
+Weights  Qwen4-35B-A3B UD-Q6_K_XL + Heretic v2 LoRA
+VRAM     35.3 / 40.4 GB
 Context  192,000 tokens
-Speed    82–86 tok/s   (MTP speculative decoding)
+Speed    79–82 tok/s   (MTP speculative decoding)
 Prefill  9.5K-token prompt in 4.9 s
 Storage  weights cached on Google Drive, restarts in minutes
 ```
 
-The more aggressive Q6_K_XL was also measured — 35 GB VRAM and *slower*
-(79–82 tok/s), with identical accuracy on the test set. See
+Q6_K_XL is the quality-first default. A leaner IQ4_XS tier also exists
+(`QUANT=IQ4_XS ./start.sh`: 26 GB, 83–86 tok/s); a 30-question set could not
+separate the two on accuracy, but 4-bit drifts more at long context. See
 [`references/pitfalls.md`](references/pitfalls.md) §18.
 
 Full measurements including rejected configurations:
