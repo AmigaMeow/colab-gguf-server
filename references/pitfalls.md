@@ -722,3 +722,50 @@ out a large gap, not a sub-point one.
 
 26 GB of 40 GB used, 82–86 tok/s, 9 s warm start. The 14 GB left over is headroom
 for long-context KV growth, not waste.
+
+---
+
+## 19. Cloudflare 524 on long thinking responses — stream, do not shorten
+
+**Symptom**
+
+```
+524 origin_response_timeout
+The origin web server did not return a complete response within the
+120-second Proxy Read Timeout window.
+```
+
+The origin (llama-server) is healthy: `/health` returns `ok` and the GPU is busy.
+The request simply takes longer than Cloudflare's proxy will wait.
+
+**Cause.** A `trycloudflare` quick tunnel caps *time without a complete response*
+at 120 s (`Proxy Read Timeout`, not configurable on the free tier). A thinking
+model generating a long answer easily exceeds it — one measured run produced
+12,334 characters of reasoning with the visible answer not yet started.
+
+**Wrong fix:** lowering `maxTokens`. It shortens the request but then truncates
+the answer, trading a timeout for a half reply.
+
+**Right fix: stream.** A streamed response sends SSE frames continuously, so the
+"no complete response" timer never fires. Measured on the same tunnel:
+
+| Request | Duration | Result |
+|---|---|---|
+| non-streamed, long reasoning | > 120 s | **524** |
+| **streamed**, same workload | **206 s** | **success** — 15,908 SSE events, clean `[DONE]` |
+
+So keep `maxTokens` generous (16384 here) and make sure the client streams.
+
+**If 524 still appears**, the client is buffering instead of streaming. Check in
+this order:
+
+1. the request carries `"stream": true`;
+2. any local relay forwards chunked/SSE incrementally rather than reading the
+   whole upstream body first (see the streaming section in `scripts/relay.py` —
+   a buffering relay reintroduces the problem even when the model streams);
+3. the tunnel is a quick tunnel — a named Cloudflare tunnel has a longer proxy
+   timeout and is the stable option for long generations.
+
+**Corollary for long generations generally:** any proxy in the path
+(Cloudflare, a load balancer, a relay) has an idle timeout. Streaming is the
+portable defence; shortening the answer is not.
