@@ -96,7 +96,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         except Exception as e:
-            self._send_error_json(502, f"relay upstream failed: {e}")
+            text = f"{type(e).__name__}: {e}"
+            # A dead Colab session shows up as SSL EOF / refused / timeout. Say so,
+            # otherwise the client only sees an opaque 502 and assumes a bug.
+            if any(k in text for k in ("EOF occurred", "Connection refused",
+                                       "URLError", "timed out", "TimeoutError")):
+                text += (" -- the Colab session is probably gone (idle reclamation or "
+                         "stopped). Re-run scripts/start.sh to rebuild it.")
+            self._send_error_json(502, f"relay upstream failed: {text}")
             return
 
         with resp:

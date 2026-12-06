@@ -769,3 +769,53 @@ this order:
 **Corollary for long generations generally:** any proxy in the path
 (Cloudflare, a load balancer, a relay) has an idle timeout. Streaming is the
 portable defence; shortening the answer is not.
+
+---
+
+## 20. Persistence is not "weights on Drive" — the session dies under you
+
+Caching the weights on Drive solves the slow part (re-downloading 30–60 GB) but
+not the failure people actually hit: **the GPU session disappears while your local
+processes keep running.** Observed twice in one evening with 29 compute units still
+on the balance — Colab reclaimed an idle A100 roughly 20 minutes after the last
+request. Nothing was exhausted; the session was simply gone.
+
+What that looked like from the client, in order:
+
+| Client saw | Real state |
+|---|---|
+| `530` from Cloudflare | tunnel up, origin gone |
+| `Connection error` | same |
+| SSL `EOF occurred in violation of protocol` | relay still bound, upstream dead |
+| `502 relay upstream failed` | relay's honest opinion, but with no hint |
+
+None of these say "your session ended", and a leftover relay makes it worse by
+holding the local port, so a restart of the client keeps failing against a stale
+config.
+
+**Three guards, all now in the scripts:**
+
+1. **`healthcheck.py`** probes the relay *and* the tunnel and prints a
+   plain-language diagnosis: dead session vs rejected key vs 524. Run it before
+   trusting the endpoint, and `start.sh` runs it at the end.
+2. **`start.sh` clears stale state first.** If the session name is absent from
+   `colab sessions` but a relay process is still bound, it kills the relay before
+   doing anything else. Otherwise the new tunnel URL gets written while the old
+   relay still serves a dead upstream.
+3. **`relay.py` explains a dead upstream** instead of returning a bare 502: SSL
+   EOF / refused / timeout now append "the Colab session is probably gone …
+   re-run scripts/start.sh".
+
+**What persistence actually buys you:** `start.sh` on a cold GPU is ~10–12 minutes
+(create session, restore 30 GB from Drive, load weights); warm, a few seconds. That
+is the real win — not "it stays up", because it does not.
+
+**Practical rule:** treat the endpoint as ephemeral. Expect the session to vanish
+when idle, and re-run `start.sh` rather than debugging the client. If you need
+genuinely always-on serving, a rented GPU that bills continuously is the honest
+answer; a Colab session is a batch resource.
+
+**Also check `/health` cost:** the idle timeout counts *Colab-side* activity, so a
+periodic request from the client keeps it alive. If you want the session to last,
+send something every few minutes; if you want to stop paying, `./stop.sh --all` and
+stop hoping.

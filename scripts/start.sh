@@ -106,6 +106,17 @@ export DRIVE_DIR="${DRIVE_DIR:-/content/drive/MyDrive/colab-gguf-server}"       
 say "GPU=$GPU  model=$MODEL_SUBDIR  kv=$KV  ctx=$CTX"
 
 # ------------------------------------------------------------- 1. session
+# A dead session leaves relay/tunnel processes behind. They keep the local port
+# bound and answer with Cloudflare 530 or an SSL EOF, which reads like a code bug.
+# Clear them before creating anything so we always start from a known-good state.
+if ! colab sessions 2>/dev/null | grep -q "$SESSION"; then
+  if pgrep -f "colab-gguf-server/scripts/relay.py" >/dev/null 2>&1; then
+    say "session '$SESSION' is gone; clearing stale relay so the port is free"
+    pkill -f "colab-gguf-server/scripts/relay.py" 2>/dev/null || true
+    sleep 1
+  fi
+fi
+
 existing=$(colab sessions 2>/dev/null | grep -c "$SESSION" || true)
 if [ "${existing:-0}" -gt 0 ]; then
   say "session '$SESSION' already exists, reusing"
@@ -255,6 +266,9 @@ t=d.get('timings') or {}
 if t.get('predicted_per_second'):
     print('  speed:', round(t['predicted_per_second'],1),'tok/s')
 " 2>/dev/null
+  say "running full chain health check"
+  python3 "$HERE/healthcheck.py" || true
+
   cat <<EOF
 
   READY
