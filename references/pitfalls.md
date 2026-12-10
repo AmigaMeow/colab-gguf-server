@@ -1164,3 +1164,56 @@ Two practical notes:
 
 Setting: `CTX=376832 ./start.sh`. The same 21-question set still scores 21/21, so
 the extra window costs nothing in quality.
+
+---
+
+## 28. The client does not hot-reload providers or credentials
+
+**Symptom:** every link checks out — `healthcheck.py` says relay OK and tunnel OK, a
+direct `curl` completes in seconds — yet the app reports a bare **`Connection error`**.
+
+**Cause:** the desktop app loaded its profile at startup. Two files it reads are:
+
+- `~/.dsh/profiles/<p>/cordis.patch.yml` — the provider list
+- `~/.dsh/.credentials.yaml` — the API keys referenced by `apiKeyEnv`
+
+Neither is watched. If the app started *before* either file changed, the running
+instance keeps the old values: it never learned about the new provider, or it sends
+a stale key. Measured on a real case:
+
+```
+DSH started      19:06
+provider added   20:55   (4 h later — app never saw it)
+key rotated      22:26
+```
+
+From the outside this is indistinguishable from a broken relay, which is exactly
+where an hour gets wasted: the relay, the tunnel and the model are all healthy, and
+only the client is holding old state.
+
+**Diagnosis in one command** — compare the app's start time with the files:
+
+```bash
+ps -o lstart= -p $(pgrep -f "MacOS/DeepSeek Harness" | head -1)
+stat -f "%Sm %N" -t "%H:%M" ~/.dsh/profiles/desktop/cordis.patch.yml \
+                                 ~/.dsh/.credentials.yaml
+```
+
+**`start.sh` now warns automatically.** `warn_if_client_stale` compares the app's
+start time against both files and prints:
+
+```
+[!] 客户端需要重启
+DeepSeek Harness 启动于 19:06，但之后有配置变更：
+  .credentials.yaml  22:26 修改
+DSH 不热加载 provider 和凭据 —— 现在重启它，否则请求会报 Connection error。
+```
+
+**Caveat when scripting this check:** the obvious `pgrep -f "MacOS/DeepSeek
+Harness$"` never matches, because the process command line contains the app path
+with spaces and the `$` anchor fails. Use the unanchored pattern and take the first
+match (`Helper` processes also match, but any of them shares the parent's start
+time).
+
+**Rule:** whenever a config or credential changes, restart the client. A server-side
+`healthcheck` cannot prove the client is current.

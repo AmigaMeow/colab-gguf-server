@@ -19,6 +19,43 @@ CONFIG_DIR="${HOME}/.config/colab-gguf-server"
 CONFIG="${COLAB_GGUF_CONFIG:-$CONFIG_DIR/config.json}"
 
 say() { printf "\033[1;36m[start]\033[0m %s\n" "$*"; }
+# DSH (and similar clients) do NOT hot-reload provider config or credentials.
+# If the app started before those files changed, the running instance still holds
+# the old values: a provider it never loaded, or a stale API key. The symptom is a
+# bare "Connection error" even though healthcheck reports every link OK, which
+# sends people hunting through the relay and the tunnel for nothing.
+warn_if_client_stale() {
+  local pid
+  pid=$(pgrep -f "MacOS/DeepSeek Harness" 2>/dev/null | head -1) || return 0
+  [ -n "$pid" ] || return 0
+  python3 - "$pid" \
+      "$HOME/.dsh/profiles/desktop/cordis.patch.yml" \
+      "$HOME/.dsh/.credentials.yaml" <<'PY'
+import os, subprocess, sys, time
+pid, *files = sys.argv[1:]
+try:
+    out = subprocess.run(['ps','-o','lstart=','-p',pid],
+                         capture_output=True, text=True, timeout=10).stdout.strip()
+    started = time.mktime(time.strptime(' '.join(out.split()), '%a %b %d %H:%M:%S %Y'))
+except Exception:
+    sys.exit(0)
+stale = []
+for f in files:
+    if os.path.exists(f) and os.path.getmtime(f) > started:
+        stale.append((os.path.basename(f),
+                      time.strftime('%H:%M', time.localtime(os.path.getmtime(f)))))
+if not stale:
+    sys.exit(0)
+print()
+print("  \033[1;33m[!] 客户端需要重启\033[0m")
+print(f"  DeepSeek Harness 启动于 {time.strftime('%H:%M', time.localtime(started))}，但之后有配置变更：")
+for name, when in stale:
+    print(f"    {name}  {when} 修改")
+print("  DSH 不热加载 provider 和凭据 —— 现在重启它，否则请求会报 Connection error。")
+PY
+}
+
+
 die() { printf "\033[1;31m[start] ERROR:\033[0m %s\n" "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------- preflight
@@ -292,6 +329,7 @@ if t.get('predicted_per_second'):
 " 2>/dev/null
   say "running full chain health check"
   python3 "$HERE/healthcheck.py" || true
+  warn_if_client_stale
 
   cat <<EOF
 
