@@ -974,3 +974,91 @@ CTX=196608 PARALLEL=2 ./start.sh   # explicit total; slots get 98304
 
 `start.sh` prints the per-slot size in its summary so the trade-off is visible
 before you rely on it.
+
+---
+
+## 24. Multiple Google accounts: the token lives in one Keychain slot
+
+`google-colab-cli` keeps exactly **one** live credential, in the macOS Keychain:
+
+```bash
+security find-generic-password -s "google-colab-cli" -a "oauth_token" -w
+# -> {"token":..., "refresh_token":..., "expiry":...}
+```
+
+There is no `colab account` subcommand and no `--account` flag, so switching means
+replacing that Keychain entry. Two consequences worth knowing:
+
+- **`--config PATH` does not switch accounts.** It relocates `sessions.json`, not
+  the credential. Every profile shares the same Keychain slot.
+- `~/.config/colab-cli/accounts/<name>/token.json` is a **legacy layout** written by
+  an older colab-cli. The current CLI ignores it, but it is a convenient place to
+  keep per-account refresh tokens — which is what `scripts/switch-account.sh` uses.
+
+`switch-account.sh` snapshots the live token, refreshes the chosen account's
+`refresh_token`, writes the result into the Keychain, and prints the new balance:
+
+```bash
+./switch-account.sh --list              # saved accounts + which is active
+./switch-account.sh 主号                 # switch (Chinese names work)
+./switch-account.sh --save-current work  # adopt the account you just logged into
+```
+
+Every switch also drops a timestamped copy into `~/.colab-cli-backup/`, so a wrong
+switch is recoverable.
+
+**Measuring more than one account** — the numbers differ a lot, so check before
+committing a long job:
+
+| Account | Compute units | GPU access |
+|---|---|---|
+| one account | 16.44 | yes (A100/L4 verified) |
+| another account | **54.01** | yes (L4 verified) |
+
+The per-slot token expiry is short (about 1 hour); `switch-account.sh` refreshes on
+every switch, so a stale `token.json` is not a problem as long as its
+`refresh_token` is still valid.
+
+---
+
+## 25. Drive is bound to the compute account — you cannot mount someone else's
+
+Colab's `drive.mount()` authorises the Drive of **the account that owns the
+running VM**. There is no flag to mount a different account's Drive, and the API
+token the CLI holds has no Drive scope either, so you cannot even query quota
+before mounting:
+
+```
+Your application is authenticating by using local Application Default Credentials.
+The drive.googleapis.com scope is missing.
+```
+
+So "run on account A's compute, store on account B's Drive" is not directly
+possible. Three workarounds, cheapest first:
+
+**1. Skip Drive entirely (recommended here).** Measured on this project: fetching
+the full 52 GB GGUF set straight from HuggingFace took **2.5 minutes** on the
+Colab network (~30 MB/s). Drive caching buys a few minutes on a warm restart and
+nothing on a cold one. If one account's Drive is full, just don't use Drive.
+
+**2. Share a folder across accounts.** From the storage account, share the folder
+with the compute account, then in the compute account's Drive use *Add shortcut to
+Drive*. Quota is charged to the folder's owner; the mount path is
+`/content/drive/MyDrive/<shortcut name>`. Works, but the extra account plumbing is
+fragile and has to be redone if either account changes.
+
+**3. `rclone mount` the storage account's Drive inside the VM.** Fully independent
+of the Colab account, since rclone carries its own OAuth token:
+
+```bash
+rclone config                # "drive" remote, authorise as the storage account
+rclone mount gdrive: /content/gdrive --vfs-cache-mode writes &
+```
+
+Most robust, but needs rclone installed and an interactive OAuth step on every new
+VM unless you ship the rclone config into the image or a Drive-independent secret
+store.
+
+**Practical guidance:** pick the account that has both compute and enough Drive,
+and if no single account has both, drop Drive rather than building cross-account
+plumbing. The cache is a convenience, not a requirement.

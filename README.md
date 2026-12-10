@@ -54,6 +54,7 @@ PROFILE=qwen4-a100 ./start.sh
 ./stop.sh --all            # release the GPU
 
 PARALLEL=2 ./start.sh      # 2 concurrent slots of 96K instead of 1 x 192K
+./switch-account.sh --list # multiple Google accounts: list and switch
 ```
 
 First run: approves Drive in the browser once, builds llama.cpp for your GPU
