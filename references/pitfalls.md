@@ -1062,3 +1062,72 @@ store.
 **Practical guidance:** pick the account that has both compute and enough Drive,
 and if no single account has both, drop Drive rather than building cross-account
 plumbing. The cache is a convenience, not a requirement.
+
+---
+
+## 26. Strata: a real engine that does not fit this workload (yet)
+
+Strata (`Niko1221/Strata`, ~59k stars, C++, MIT) is a GGUF inference engine that
+claims 3–4x decode speed over llama.cpp on consumer cards via MoE expert caching
+and DFlash2 speculative decoding. It is not vapourware — it was checked, not taken
+on faith:
+
+| Question | Answer |
+|---|---|
+| Does it support Qwen4? | Yes, `qwen4exp` architecture is handled, and `UD-Q6_K_XL` is in `GGUF_BUILDS` |
+| Does it run on an A100? | **Yes.** `qwen4_cuda_arch_ok` allows CUDA `sm_75+` and names Ampere explicitly; A100 is sm_80 |
+| Is there a headless CLI? | Yes: `strata-control-0.1.77-linux-x86_64.tar.gz`, `strata serve --port N` |
+| Does it support LoRA? | **No.** No `--lora` flag, no adapter loading in the source |
+
+### Why it still does not fit here
+
+**1. No LoRA.** This project's value depends on a Heretic LoRA applied at runtime.
+Strata cannot load one, so adopting it means either losing the de-censored
+behaviour or dropping to a pre-merged Q4 build.
+
+**2. The GGUF set is not recognised.** Import is gated on a fingerprint catalog:
+
+```python
+# strata_control/models.py
+fingerprint_file = ROOT / "data" / "gguf_fingerprints.json"
+names = {item.name for item in shards}
+if names == {Path(name).name for name in expected}:   # exact filename set
+```
+
+That catalog ships entries for **Qwen3.8-Flash-Next only** — no Qwen4-35B-A3B rows.
+Renaming the second shard to the PLE filename Strata expects
+(`Qwen4-35B-A3B-PLE-Q8_0.gguf`, byte-identical size 21,760,423,792) still fails:
+
+```
+observed_expert_types: ["Q6_K", "Q8_0"]
+issues: unrecognized_or_unsupported_model_variant
+```
+
+Both `_candidate_by_header` and `_candidate_by_layout` return nothing, so the
+import is rejected. `strata install` cannot be used instead: it shells out to a
+`setup.sh` that the CLI tarball does not contain.
+
+**3. The headline numbers come from a much smaller model file.** The 282 tok/s
+report is a **Strata Compact 11.49 GB** pack on a 12 GB card — the whole model
+fits in VRAM. Compare:
+
+| | Their run | This project |
+|---|---|---|
+| Weights | 11.49 GB (Compact) | 52.21 GB (Q6_K_XL) |
+| VRAM | 12 GB — **fully resident** | 40 GB — **must offload** |
+| Result | 282 tok/s | — |
+
+Strata's own `Ultra` pack for this model is 28.08 GB (trunk) + 21.76 GB (PLE-Q8_0)
+= **49.84 GB**, which still exceeds 40 GB, so experts would be offloaded and the
+advantage would shrink. Speed claims from a fully-resident small file do not
+transfer to a partially-offloaded large one.
+
+### Verdict
+
+Keep llama.cpp for this workload: same quantisation, LoRA support, 76–87 tok/s
+at 192K. Revisit Strata when it (a) loads LoRA adapters, or (b) ships fingerprint
+rows for Qwen4 custom builds, or (c) the target card can hold ~50 GB resident.
+
+**Lesson worth keeping:** a viral benchmark is worth one hour of verification.
+Two of the three facts here (real project, A100 works) were true; the third
+(the speed number) was measured on a different problem.
