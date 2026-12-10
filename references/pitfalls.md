@@ -1131,3 +1131,36 @@ rows for Qwen4 custom builds, or (c) the target card can hold ~50 GB resident.
 **Lesson worth keeping:** a viral benchmark is worth one hour of verification.
 Two of the three facts here (real project, A100 works) were true; the third
 (the speed number) was measured on a different problem.
+
+---
+
+## 27. The A100's unused VRAM is worth ~2x the context, nearly free
+
+Earlier gains came from fixing waste (`--lazy-mode`, MTP length). This one is
+different: after the Q6_K_XL profile stabilised at 35.3 / 40.4 GB, ~5 GB sat idle.
+Measured what that buys by raising `-c` until the card refused:
+
+| Context | Speed | VRAM used | Headroom |
+|---|---|---|---|
+| 192K | 91.4 tok/s | 34.96 GB | 5.48 GB |
+| 256K | 90.0 tok/s | 36.79 GB | 3.65 GB |
+| 312K | 89.2 tok/s | 38.62 GB | 1.82 GB |
+| **368K** | **89.9 tok/s** | **40.24 GB** | **198 MB** |
+| 375K | 87.7 tok/s | 40.38 GB | 58 MB |
+| 437K | **fails** (`failed to create_context`) | — | — |
+
+**Context nearly doubles (192K -> 368K) for ~1.6% throughput.** KV cache is cheap
+next to the weights on this hybrid architecture (only 10 of 40 layers keep one), so
+the marginal cost of the window is much lower than on a dense model.
+
+Two practical notes:
+
+- **Leave headroom.** 375K started with 58 MB free and dropped to 87.7 tok/s;
+  368K keeps 198 MB and runs 89.9. The last 7K of context cost more than the
+  previous 56K. Treat the failing point as a boundary, not a target.
+- **Fragmentation appears before OOM.** 437K does not return "out of memory" -
+  it fails in `create_context`, so grep the log for that rather than for
+  `cudaMalloc`.
+
+Setting: `CTX=376832 ./start.sh`. The same 21-question set still scores 21/21, so
+the extra window costs nothing in quality.

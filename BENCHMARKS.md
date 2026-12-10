@@ -11,9 +11,9 @@ Hardware: Google Colab, one session at a time. Model: Qwen4-35B-A3B (35B MoE,
 | Host RAM | 83 GB |
 | Weights | UD-Q6_K_XL, 30.45 GB backbone + 21.76 GB Engram table |
 | Behaviour edit | Heretic v2 LoRA (0.21 GB) applied at runtime |
-| Context | 192,000 tokens, f16 KV cache |
-| VRAM in use | **35.3 / 40.4 GB** |
-| Generation speed | **79–82 tok/s** (MTP speculative decoding on) |
+| Context | **376,832 tokens (368K)**, f16 KV cache |
+| VRAM in use | **40.24 / 40.4 GB** (198 MB headroom) |
+| Generation speed | **89.9 tok/s** (MTP speculative decoding on) |
 | Prefill | 9,474-token agent payload in **4.9 s** |
 | Rent | ~9.6 Colab compute units / hour |
 
@@ -89,3 +89,20 @@ weights must be read from Drive.
   benchmark.
 - Speeds vary ±10% between runs and between Colab machines of the same nominal
   type.
+
+## Context scaling — what the unused VRAM buys
+
+`speed vs -c`, everything else fixed:
+
+| Context | Speed | VRAM | Headroom |
+|---|---|---|---|
+| 192K | 91.4 tok/s | 34.96 GB | 5.48 GB |
+| 256K | 90.0 tok/s | 36.79 GB | 3.65 GB |
+| 312K | 89.2 tok/s | 38.62 GB | 1.82 GB |
+| 368K | 89.9 tok/s | 40.24 GB | 198 MB |
+| 375K | 87.7 tok/s | 40.38 GB | 58 MB |
+| 437K | fails to create context | — | — |
+
+Doubling the window costs ~1.6% throughput. KV here is small because only 10 of 40
+layers are sparse attention (the rest are Gated DeltaNet with a constant-state
+cache), so context is cheap and weights dominate VRAM.

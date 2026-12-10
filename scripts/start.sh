@@ -85,7 +85,7 @@ if [ -z "${MODEL_REPO:-}" ]; then
           MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-Q6_K_XL/*,MTP/*"
           MODEL_SUBDIR="UD-Q6_K_XL"; MODEL_STEM="Qwen4-35B-A3B-UD-Q6_K_XL" ;;
       esac
-      KV="${KV:-f16}"; CTX="${CTX:-192000}";;
+      KV="${KV:-f16}"; CTX="${CTX:-376832}";;
     *)
       MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"; MODEL_INCLUDE="UD-IQ3_XXS/*,MTP/*"
       MODEL_SUBDIR="UD-IQ3_XXS"; MODEL_STEM="Qwen4-35B-A3B-UD-IQ3_XXS"
