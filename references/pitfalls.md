@@ -1217,3 +1217,80 @@ time).
 
 **Rule:** whenever a config or credential changes, restart the client. A server-side
 `healthcheck` cannot prove the client is current.
+
+---
+
+## 29. A health check inside the VM does not keep the session alive
+
+Colab's liveness rule, from the CLI's own README: *"Sessions stay alive as long as
+the kernel is active."* The kernel, not the service.
+
+That distinction cost two sessions. A keepalive loop was started **inside** the VM:
+
+```bash
+while true; do curl -s http://127.0.0.1:8000/health; sleep 180; done
+```
+
+`llama-server` kept answering `{"status":"ok"}` and the loop never missed a beat —
+and the session was still reclaimed, because the Jupyter kernel was idle. Serving
+HTTP traffic is invisible to Colab's liveness check; only the kernel executing
+something counts.
+
+**Fix: touch the kernel from outside.** A launchd job runs a trivial `colab exec`
+every four minutes:
+
+```bash
+while true; do
+  echo 'print("ping")' | colab exec -s "$SESSION" --timeout 60 >/dev/null 2>&1 \
+    || echo "$(date '+%H:%M:%S') exec failed" >> keepalive.log
+  sleep 240
+done
+```
+
+registered as `com.colab-gguf-server.keepalive`, alongside the relay's own launchd
+job. Two supervised local agents, one remote session.
+
+**How to tell it is working:** `keepalive.log` stays empty. Failures there mean the
+session is already gone — the log is a session-liveness indicator, not a health
+monitor for the model.
+
+**Timing note:** a long `colab exec` (a compile, say) also keeps the kernel busy, so
+the keepalive prompt queues behind it. That is fine, and it means the first few
+minutes after starting a build need no separate activity.
+
+---
+
+## 30. Truncating a generated URL by one character costs a debugging cycle
+
+The tunnel URL was copied out of tool output by eye:
+
+```
+negotiation-feedback-eng-consig.trycloudflare.com     # what was used
+negotiation-feedback-eng-consist.trycloudflare.com    # what it actually was
+```
+
+One missing letter. The symptom was indistinguishable from a dead session:
+
+```
+relay upstream failed: URLError: <urlopen error EOF occurred in violation of protocol>
+ -- the Colab session is probably gone (idle reclamation or stopped)
+```
+
+So the diagnosis went to Colab, the session was checked, the server health was
+checked — all fine — while the actual config held a hostname that does not exist.
+The relay's SSL error was telling the truth about *a* failure, just not the cause.
+
+**Rule:** never retype or hand-copy a hostname. Read it back from the source of
+truth on the machine that owns it:
+
+```bash
+colab exec -s "$SESSION" <<< "print(open('/content/cf.log').read().split('https://')[-1].split()[0])"
+```
+
+then write that value into `config.json` programmatically, and let
+`healthcheck.py` confirm both links. A 32-character random subdomain has no
+redundancy to help a human spot an error.
+
+**Related:** when the relay reports SSL EOF, distinguish "hostname wrong" from
+"session dead" by checking whether the Croissant resolves *and* whether
+`colab sessions` lists the VM. Two cheap checks before believing the hint text.
